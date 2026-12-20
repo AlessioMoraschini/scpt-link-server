@@ -105,16 +105,39 @@ add_action('admin_post_scpt_link_erase', function () {
 	exit;
 });
 
+/**
+ * The privacy text for the people who use this server, filled with this site's data and settings (retention, times). English,
+ * or Italian when the site is in Italian. Shown in Settings > Privacy > Policy guide and by the shortcode [scpt_link_privacy].
+ */
+function scpt_link_policy_html() {
+	$cfg = scpt_link_config();
+	$name = esc_html(get_bloginfo('name'));
+	$mail = esc_html(get_option('admin_email'));
+	$users = (int) $cfg->int('user_retention_days');
+	$minutes = max(1, (int) round($cfg->int('ip_ttl') / 60));
+	$pipe = max(1, (int) round($cfg->int('pipe_ttl') / 60));
+	$stats = (int) $cfg->int('stats_retention_days');
+	if (strpos(get_locale(), 'it') === 0) {
+		return '<h3>Server chat di ScreepT</h3>'
+			. '<p>Titolare del trattamento: ' . $name . ' (contatto: ' . $mail . '). Questo server &egrave; opzionale: chi usa ScreepT lo sceglie, chat per chat. Le chat lasciate su &laquo;solo diretto&raquo; non lo contattano.</p>'
+			. '<p><strong>Dati trattati per le chat che lo usano:</strong> identificativo della chiave pubblica; nome utente e nome visualizzato scelti dall&rsquo;utente; elenco degli identificativi dei contatti consentiti; orario dell&rsquo;ultimo accesso e numero di aggiornamenti; l&rsquo;indirizzo dell&rsquo;utente, <em>cifrato dall&rsquo;applicazione in modo che solo il contatto destinatario possa leggerlo</em> (dimenticato dopo circa ' . $minutes . ' minuti senza aggiornamenti); dati di chat cifrati da un estremo all&rsquo;altro, conservati al massimo ' . $pipe . ' minuti finch&eacute; l&rsquo;altra persona non li ritira. Contatori statistici orari senza identificativi (' . $stats . ' giorni). Il server non pu&ograve; leggere messaggi n&eacute; indirizzi. Il fornitore di hosting pu&ograve; registrare l&rsquo;indirizzo di rete di ogni richiesta nei propri log di accesso.</p>'
+			. '<p><strong>Finalit&agrave; e base giuridica:</strong> permettere ai contatti di trovarsi e raggiungersi (richiesta dell&rsquo;utente, art. 6.1.b GDPR) e gestire il servizio in sicurezza (legittimo interesse, art. 6.1.f). <strong>Conservazione:</strong> i record di chi non si collega da ' . $users . ' giorni sono cancellati. <strong>Diritti:</strong> l&rsquo;utente pu&ograve; cancellare il proprio record disattivando o cambiando il server in ScreepT, oppure scrivendo a ' . $mail . '; pu&ograve; chiedere accesso, rettifica, limitazione e opposizione, e proporre reclamo all&rsquo;autorit&agrave; di controllo (in Italia il Garante per la protezione dei dati personali).</p>';
+	}
+	return '<h3>ScreepT chat server</h3>'
+		. '<p>Controller: ' . $name . ' (contact: ' . $mail . '). This server is optional: people who use ScreepT choose it chat by chat. Chats left on "direct only" never contact it.</p>'
+		. '<p><strong>Data processed for chats that use it:</strong> the identifier of a public key; the user name and display name the person chose; the identifiers of the contacts they allow; the time of the last visit and the number of updates; the person\'s address, <em>encrypted by the application so that only the intended contact can read it</em> (forgotten after about ' . $minutes . ' minutes without news); end-to-end encrypted chat data, kept at most ' . $pipe . ' minutes until the other person collects it. Hourly statistical counters without identifiers (' . $stats . ' days). The server cannot read messages or addresses. The hosting provider may log the network address of each request in its own access logs.</p>'
+		. '<p><strong>Purpose and legal basis:</strong> letting contacts find and reach each other (the person\'s request, Art. 6(1)(b) GDPR) and running the service securely (legitimate interest, Art. 6(1)(f)). <strong>Retention:</strong> records of people who have not connected for ' . $users . ' days are deleted. <strong>Rights:</strong> a person can delete their record by turning the server off or changing it in ScreepT, or by writing to ' . $mail . '; they may ask for access, rectification, restriction and objection, and lodge a complaint with their data protection authority.</p>';
+}
+
+add_shortcode('scpt_link_privacy', function () {
+	return scpt_link_policy_html();
+});
+
 /** Text proposed in Settings > Privacy > Policy guide for the site that runs this server */
 add_action('admin_init', function () {
-	if (!function_exists('wp_add_privacy_policy_content')) {
-		return;
+	if (function_exists('wp_add_privacy_policy_content')) {
+		wp_add_privacy_policy_content('SCPT Link Server', wp_kses_post(scpt_link_policy_html()));
 	}
-	wp_add_privacy_policy_content('SCPT Link Server', wp_kses_post(
-		'<h2>ScreepT chat server</h2>'
-		. '<p>If you use the optional chat server of this site from the ScreepT application, we process: a pseudonymous public key and its identifier, the user name and display name you chose, a list of identifiers of the contacts you allow, when you were last online, your address encrypted so that only the contact it is meant for can read it (deleted after a few minutes without news), and end-to-end encrypted chat data held for a few minutes until the other person collects it. We cannot read messages or addresses. Technical counters are kept without identifiers. Our web host may log the network address of each request in its access logs.</p>'
-		. '<p>Purpose: to let your contacts find and reach you. Legal basis: your request to use the service (Art. 6(1)(b) GDPR) and our legitimate interest in running it securely (Art. 6(1)(f)). Retention: records of people inactive for the configured number of days (90 by default) are deleted. You can delete your record at any time from ScreepT (turn the server off) or by asking us.</p>'
-	));
 });
 
 add_action('admin_post_scpt_link_save', function () {

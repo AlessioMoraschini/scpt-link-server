@@ -23,8 +23,8 @@ met at the same pipe. It cannot read content or learn a person's real address fr
 
 ## Checklist (GDPR, EU/EEA)
 1. **Roles and basis**: you are the controller; basis: contract/service requested (Art. 6(1)(b)) and legitimate interest in secure operation (6(1)(f)). Users opt in per chat inside ScreepT and see a warning before.
-2. **Information (Art. 13)**: publish a privacy policy. In WordPress the plugin adds suggested text under *Settings > Privacy > Policy guide*.
-3. **Hosting**: use HTTPS only; sign a data processing agreement (Art. 28) with your host; check transfers outside the EEA.
+2. **Information (Art. 13)**: publish a privacy policy. The plugin carries the text for this server (English or Italian, filled with your site name, contact and retention settings): see *Settings > Privacy > Policy guide*, or put the shortcode `[scpt_link_privacy]` in your privacy page.
+3. **Hosting**: use HTTPS only. Your host processes the data for you (it is your *processor*, Art. 28): most hosts include the required terms in their standard contract or customer panel, so normally there is nothing to sign: check that they do, and where the servers are (transfers outside the EEA).
 4. **Rights**: access/erasure: a person can delete their record from ScreepT (turn the server off or change it); you can remove one from *SCPT Link > Settings > Remove a person* (WordPress) or by deleting the handle's rows. Nothing else identifies a person.
 5. **Records (Art. 30)** and security measures: this file and `PROTOCOL.md` describe them; keep the access code private; update PHP and WordPress.
 6. **Breach**: the database holds no message content and no readable address; a leak exposes pseudonymous keys, names and allow lists.
