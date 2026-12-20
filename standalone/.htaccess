@@ -1,0 +1,5 @@
+# Only index.php and admin.php are meant to be reached from the web
+<FilesMatch "^(config\.php|config\.sample\.php|bootstrap\.php|cron\.php)$">
+	Require all denied
+</FilesMatch>
+Options -Indexes

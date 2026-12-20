@@ -1,0 +1,60 @@
+<?php
+/*
+ * SCPT Link Server - settings with their defaults. Anything missing or of the wrong type falls back to the default.
+ */
+
+namespace ScptLink;
+
+final class Config {
+
+	private static $defaults = array(
+		// when not empty, every call but /v1/info must send it in the X-Scpt-Code header
+		'access_code' => '',
+		// header that carries the client address behind a proxy/CDN (e.g. X-Forwarded-For); empty = the connection address
+		'trust_proxy_header' => '',
+		'server_name' => 'SCPT Link Server',
+		'max_users' => 5000,
+		// a user is "online" when its last presence update is younger than this (clients update every 60 s)
+		'online_window' => 150,
+		// the address of a user is forgotten when its presence is older than this
+		'ip_ttl' => 600,
+		// users not seen for this long are deleted, name included
+		'user_retention_days' => 90,
+		'stats_retention_days' => 120,
+		'pipe_ttl' => 900,
+		'pipe_wait_max' => 10,
+		'pipe_chunk_max' => 24576,
+		'pipe_chunks_max' => 6000,
+		'mailbox_blob_max' => 49152,
+		'mailbox_per_box_max' => 200,
+		'mailbox_ttl_days_max' => 30,
+		'mailbox_total_max' => 52428800,
+		// requests per minute: any call from one address, presence updates and lookups of one user
+		'rate_ip' => 600,
+		'rate_presence' => 12,
+		'rate_lookup' => 60,
+	);
+
+	private $values;
+
+	public function __construct(array $values = array()) {
+		$this->values = self::$defaults;
+		foreach ($values as $key => $value) {
+			if (array_key_exists($key, self::$defaults) && gettype($value) === gettype(self::$defaults[$key])) {
+				$this->values[$key] = $value;
+			}
+		}
+	}
+
+	public function get($key) {
+		return $this->values[$key];
+	}
+
+	public function int($key) {
+		return (int) $this->values[$key];
+	}
+
+	public static function defaults() {
+		return self::$defaults;
+	}
+}

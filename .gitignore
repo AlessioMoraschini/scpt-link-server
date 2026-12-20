@@ -1,0 +1,6 @@
+standalone/config.php
+standalone/data/*
+!standalone/data/.htaccess
+*.sqlite
+*.log
+out.html

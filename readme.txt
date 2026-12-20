@@ -1,0 +1,23 @@
+=== SCPT Link Server ===
+Contributors: alessiomoraschini
+Tags: chat, relay, privacy, end-to-end
+Requires at least: 5.2
+Tested up to: 6.7
+Requires PHP: 7.2
+Stable tag: 0.1.0
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+Optional meeting point for the end-to-end encrypted chat of ScreepT. It cannot read messages and never stores a readable IP address.
+
+== Description ==
+Lets ScreepT contacts find and reach each other when they cannot connect directly: signed directory, live relay of encrypted sessions, mailbox of sealed messages. Dashboard with online people and statistics (inline SVG, no external library). Each chat in ScreepT chooses pure peer to peer or "also through the server".
+
+Privacy: addresses are encrypted by the app for each contact; see PRIVACY.md in the plugin folder for the GDPR notes. A suggested privacy policy text is added to Settings > Privacy.
+
+== Installation ==
+Upload the folder to wp-content/plugins, activate, open SCPT Link > Settings, then put https://your-site/wp-json/scpt-link/v1 in ScreepT (Chat > Settings > Server). Use HTTPS.
+
+== Changelog ==
+= 0.1.0 =
+First version (not released yet).
