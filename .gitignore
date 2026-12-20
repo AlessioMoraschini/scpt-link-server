@@ -4,3 +4,4 @@ standalone/data/*
 *.sqlite
 *.log
 out.html
+dist/
