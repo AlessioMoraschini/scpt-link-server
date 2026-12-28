@@ -8,11 +8,11 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 }
 
 global $wpdb;
-foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'sealed', 'invites', 'calls', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $table) {
+foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'letters', 'sealed', 'invites', 'calls', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $table) {
 	$wpdb->query('DROP TABLE IF EXISTS `' . $wpdb->prefix . 'scpt_' . $table . '`');
 }
 $dir = WP_CONTENT_DIR . '/uploads/scpt-link';
-foreach (array('/pipes', '/slots', '') as $sub) {
+foreach (array('/pipes', '/slots', '/mail', '') as $sub) {
 	foreach ((array) glob($dir . $sub . '/{,.}[!.]*', GLOB_BRACE) as $file) {
 		if (is_file($file)) {
 			@unlink($file);

@@ -18,9 +18,11 @@ final class Http {
 		if ($proxyHeader !== '') {
 			$key = 'HTTP_' . strtoupper(str_replace('-', '_', $proxyHeader));
 			if (!empty($server[$key])) {
-				$first = trim(explode(',', $server[$key])[0]);
-				if (filter_var($first, FILTER_VALIDATE_IP)) {
-					return $first;
+				// the last one is what the proxy itself saw; those before it are written by the caller, who can invent them
+				$all = explode(',', $server[$key]);
+				$last = trim(end($all));
+				if (filter_var($last, FILTER_VALIDATE_IP)) {
+					return $last;
 				}
 			}
 		}
@@ -36,6 +38,11 @@ final class Http {
 			}
 		}
 		return $headers;
+	}
+
+	/** Reads the body of this request, at most a little more than what is accepted */
+	public static function read() {
+		return self::body((string) file_get_contents('php://input', false, null, 0, self::MAX_BODY + 1));
 	}
 
 	/** JSON object body, or an empty array when there is none or it is not an object */

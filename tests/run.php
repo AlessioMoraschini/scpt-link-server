@@ -46,20 +46,19 @@ final class Rig {
 		static $counter = 0;
 		$counter++;
 		$mysql = getenv('SCPT_TEST_MYSQL'); // host:port:user:password:database  (the database is created and emptied)
-		if ($mysql) {
+		if ($mysql) { // with SCPT_TEST_WPDB too: through the WordPress adapter (FakeWpdb stands in for $wpdb)
 			list($host, $port, $user, $pass, $dbname) = explode(':', $mysql);
 			if ($counter === 1) {
 				$admin = new PDO("mysql:host=$host;port=$port", $user, $pass);
 				$admin->exec("DROP DATABASE IF EXISTS `$dbname`");
 				$admin->exec("CREATE DATABASE `$dbname` CHARACTER SET utf8mb4");
 			}
-			$db = new PdoDb(new PDO("mysql:host=$host;port=$port;dbname=$dbname;charset=utf8mb4", $user, $pass));
-		} elseif (getenv('SCPT_TEST_WPDB')) {
-			// the core through the WordPress adapter (FakeWpdb stands in for $wpdb); the schema is made by the PDO adapter
-			require_once __DIR__ . '/FakeWpdb.php';
-			$pdo = new PDO('sqlite::memory:');
-			\ScptLink\Schema::install(new PdoDb($pdo), 't' . $counter . '_');
-			$db = new \ScptLink\WpdbDb(new FakeWpdb($pdo));
+			$pdo = new PDO("mysql:host=$host;port=$port;dbname=$dbname;charset=utf8mb4", $user, $pass);
+			$db = new PdoDb($pdo);
+			if (getenv('SCPT_TEST_WPDB')) {
+				require_once __DIR__ . '/FakeWpdb.php';
+				$db = new \ScptLink\WpdbDb(new FakeWpdb($pdo));
+			}
 		} else {
 			$db = PdoDb::sqlite(':memory:');
 		}
@@ -67,9 +66,7 @@ final class Rig {
 		$this->prefix = 't' . $counter . '_';
 		$cfg = new Config($config);
 		$this->store = new Store($db, 't' . $counter . '_', $cfg);
-		if (!getenv('SCPT_TEST_WPDB')) {
-			$this->store->install();
-		}
+		$this->store->install();
 		$self = $this;
 		$this->api = new Api($this->store, $cfg, function () use ($self) {
 			return $self->now;
@@ -124,7 +121,7 @@ $r = new Rig();
 list($s, $o) = $r->call('GET', '/v1/info');
 same(200, $s, 'info status');
 same(1, $o['proto'], 'info protocol');
-same(true, in_array('mailbox', $o['features'], true), 'info features');
+same(true, in_array('letters', $o['features'], true), 'info features');
 same(1800000000, $o['time'], 'info time');
 list($s, $o) = $r->call('GET', '/v1/nothing');
 same(404, $s, 'unknown route');
@@ -293,36 +290,53 @@ $small->call('POST', "/v1/pipe/$token/0", array('seq' => 2, 'data' => 'QQ=='));
 list($s, $o) = $small->call('POST', "/v1/pipe/$token/0", array('seq' => 3, 'data' => 'QQ=='));
 same(429, $s, 'a pipe has a chunk quota');
 
-// ========================================================================================== mailbox
+// ========================================================================================== letters
 
+$l = new Rig(array('mailbox_per_box_max' => 3, 'mailbox_per_user_max' => 4));
+$sue = new Person();
+$tom = new Person();
 $box = bin2hex(random_bytes(32));
 $drop = hash('sha256', hex2bin($box));
-list($s, $o) = $r->call('POST', "/v1/mailbox/put/$drop", array('blob' => base64_encode('sealed one'), 'ttl_days' => 3));
-same(201, $s, 'mailbox put');
-$first = $o['id'];
-list($s, $o) = $r->call('POST', "/v1/mailbox/put/$drop", array('blob' => base64_encode('sealed two')));
-list($s, $o) = $r->call('GET', "/v1/mailbox/get/$box");
-same(2, count($o['items']), 'mailbox get with the box id');
-same('sealed one', base64_decode($o['items'][0]['blob']), 'mailbox order');
-list($s, $o) = $r->call('GET', "/v1/mailbox/get/$drop");
-same(0, count($o['items']), 'the drop id cannot read what it deposited');
-list($s, $o) = $r->call('GET', "/v1/mailbox/get/$box", array(), array('after' => $first));
-same(1, count($o['items']), 'after skips what was seen');
-list($s, $o) = $r->call('POST', "/v1/mailbox/ack/$box", array('upto' => $first));
-same(1, $o['removed'], 'ack removes up to the id');
-list($s, $o) = $r->call('GET', "/v1/mailbox/get/$box");
-same(1, count($o['items']), 'one message left');
-$r->now += 40 * 86400;
-list($s, $o) = $r->call('GET', "/v1/mailbox/get/$box");
-same(0, count($o['items']), 'expired messages are not served');
-list($s, $o) = $r->call('POST', "/v1/mailbox/put/$drop", array('blob' => str_repeat('A', 60000)));
-same(413, $s, 'message too large');
-$tiny = new Rig(array('mailbox_per_box_max' => 1));
-$tiny->call('POST', "/v1/mailbox/put/$drop", array('blob' => 'QQ=='));
-list($s, $o) = $tiny->call('POST', "/v1/mailbox/put/$drop", array('blob' => 'QQ=='));
-same('box_full', $o['error'], 'a box has a message quota');
-list($s, $o) = $r->call('POST', "/v1/mailbox/put/$drop", array('blob' => 'QQ==', 'ttl_days' => 0));
-same(400, $s, 'ttl_days from 1');
+$letter = function ($who, $drop, $text, array $o = array()) use ($l) {
+	$blob = base64_encode($text);
+	$ts = isset($o['ts']) ? $o['ts'] : $l->now * 1000;
+	$sig = $who->sign(implode("\n", array('SCPT-LINK-MAIL-1', $who->handle, $ts, $drop, hash('sha256', isset($o['signed']) ? $o['signed'] : $blob))));
+	return $l->call('POST', '/v1/mail/put', array('req' => $who->handle, 'drop' => $drop, 'ts' => $ts, 'blob' => $blob, 'sig' => $sig));
+};
+$take = function ($boxes) use ($l) {
+	return $l->call('POST', '/v1/mail', array('boxes' => $boxes));
+};
+same(403, $letter($sue, $drop, 'one')[0], 'who is not registered leaves nothing');
+$sue->presence($l);
+$tom->presence($l);
+same(201, $letter($sue, $drop, 'one')[0], 'a letter is left');
+same(201, $letter($sue, $drop, 'one')[0], 'the same one again is fine');
+same(403, $letter($sue, $drop, 'two', array('signed' => 'other'))[0], 'a letter changed on the way is refused');
+same(400, $letter($sue, $drop, 'two', array('ts' => ($l->now - 900) * 1000))[0], 'an old request is refused');
+$letter($sue, $drop, 'two');
+$other = bin2hex(random_bytes(32));
+$letter($tom, hash('sha256', hex2bin($other)), 'three');
+list($s, $o) = $take("$box:0,$other:0");
+same(array('one', 'two', 'three'), array_map(function ($i) { return base64_decode($i['blob']); }, $o['items']), 'all the boxes in one call, in order');
+same(array(0, 0, 1, false), array($o['items'][0]['box'], $o['items'][1]['box'], $o['items'][2]['box'], $o['more']), 'each with its box');
+same(0, count($take("$drop:0")[1]['items']), 'who can leave cannot read');
+same(3, count($take("$box:0,$other:0")[1]['items']), 'they stay until they are said to be read');
+same(array('two', 'three'), array_map(function ($i) { return base64_decode($i['blob']); }, $take("$box:{$o['items'][0]['id']},$other:0")[1]['items']), 'what was read goes away');
+$letter($sue, $drop, 'three');
+$letter($sue, $drop, 'four');
+same('box_full', $letter($sue, $drop, 'five')[1]['error'], 'a box has a quota');
+$letter($sue, hash('sha256', 'x'), 'one more');
+same('sender_full', $letter($sue, hash('sha256', 'y'), 'too many')[1]['error'], 'a sender has a quota');
+same(400, $take('nonsense')[0], 'boxes are checked');
+same(200, $take('')[0], 'no box, nothing');
+$l->now += 40 * 86400;
+same(0, count($take("$box:0")[1]['items']), 'old letters are not given');
+$many = new Rig(array('mailbox_total_max' => 10));
+$sue->presence($many);
+$ts = $many->now * 1000;
+$sig = $sue->sign(implode("\n", array('SCPT-LINK-MAIL-1', $sue->handle, $ts, $drop, hash('sha256', 'QUJDREVGR0hJSktM'))));
+same('server_full', $many->call('POST', '/v1/mail/put', array('req' => $sue->handle, 'drop' => $drop, 'ts' => $ts, 'blob' => 'QUJDREVGR0hJSktM', 'sig' => $sig))[1]['error'], 'the server has a quota');
+same(array(), $l->call('GET', "/v1/mailbox/get/$box")[1]['items'], 'Android 0.6.1 can still check its code');
 
 // ===================================================================================== access, rate
 
@@ -581,6 +595,7 @@ final class NoDb implements \ScptLink\Db {
 	public function all($sql, array $args = array()) { throw new Exception('database used'); }
 	public function insertIgnore($table, array $row) { throw new Exception('database used'); }
 	public function lastInsertId() { throw new Exception('database used'); }
+	public function atomic($fn) { throw new Exception('database used'); }
 }
 use ScptLink\Front;
 $dir = sys_get_temp_dir() . '/scpt-front-' . getmypid();
@@ -593,7 +608,7 @@ $ok = array('x-scpt-code' => 'secret');
 $ask = function ($method, $route, array $body = array(), array $query = array(), array $headers = null) use ($f, $cfg, $dir, $ok) {
 	$headers = $headers === null ? $ok : $headers;
 	$front = new Front($cfg, $dir);
-	$answer = $front->answer($method, $route, $query, $headers, $f->now);
+	$answer = $front->answer($method, $route, $query, $headers, $f->now, '', function () use ($body) { return $body; });
 	return $answer === null ? array_merge($f->call($method, $route, $body, $query, $headers), array('api')) : array_merge($answer, array('door'));
 };
 $pipe = '/v1/pipe/' . str_repeat('5a', 32);
@@ -622,6 +637,36 @@ same(array(false, false), array($o[1]['closed'], $o[1]['peer']), 'who begins aga
 $ask('GET', "$pipe/1", array(), array('after' => '0'));
 $ask('POST', "$pipe/1", array('seq' => 1, 'data' => 'REVG'));
 same('REVG', $ask('GET', "$pipe/0", array(), array('after' => '0'))[1]['chunks'][0]['data'], 'and gets it');
+// one question for all the chats
+$news = function ($pipes, $mail) use ($ask) {
+	$o = $ask('POST', '/v1/news', array('pipes' => $pipes, 'mail' => $mail));
+	return array($o[2], $o[0] === 200 ? $o[1]['pipes'] : $o[0], $o[0] === 200 ? $o[1]['mail'] : null);
+};
+$t = str_repeat('5a', 32);
+same(array('door', array(0), array()), $news("$t/0/0,$t/0/1", ''), 'which pipes have something, without the database');
+$f->api->setBell($bell = new \ScptLink\Bell($dir));
+$bell->mailLeft(str_repeat('ab', 32));
+same(array('door', array(), array(1)), $news('', str_repeat('cd', 32) . ',' . str_repeat('ab', 32)), 'which drops have letters');
+$abBox = str_repeat('12', 32);
+$bell->mailLeft(hash('sha256', hex2bin($abBox)));
+$ask('POST', '/v1/mail', array('boxes' => "$abBox:0"));
+same(array('door', array(), array()), $news('', hash('sha256', hex2bin($abBox))), 'an empty box is quiet');
+// a full box asked together with invented ones: these must not become files
+$fullBox = str_repeat('34', 32);
+$fullDrop = hash('sha256', hex2bin($fullBox));
+for ($i = 0; $i < 201; $i++) {
+	$f->db->insertIgnore($f->prefix . 'letters', array('drop_id' => $fullDrop, 'tag' => "t$i", 'owner' => 'o', 'data' => 'QQ==', 'size' => 4, 'expires' => $f->now + 9000));
+}
+$bell->mailLeft($fullDrop);
+$files = count(glob($dir . '/mail/*'));
+$o = $ask('POST', '/v1/mail', array('boxes' => implode(',', array_map(function ($n) { return hash('sha256', "none$n") . ':0'; }, range(1, 199))) . ",$fullBox:0"));
+same(array(200, true, $files), array($o[0], $o[1]['more'], count(glob($dir . '/mail/*'))), 'invented boxes leave no files');
+same(array('door', array(), array(0)), $news('', $fullDrop), 'and the full one still rings');
+same(array('door', 400, null), $news('x', ''), 'a wrong question');
+same(401, $ask('POST', '/v1/news', array(), array(), array('x-scpt-code' => 'no'))[0], 'not without the code');
+$read = 0;
+(new Front($cfg, $dir))->answer('POST', '/v1/mail', array(), array('x-scpt-code' => 'no'), $f->now, '', function () use (&$read) { $read++; return array(); });
+same(0, $read, 'what a stranger sends is not even read');
 // places
 $places = array(new Front($cfg, $dir), new Front($cfg, $dir));
 same(array(null, null), array($places[0]->answer('POST', '/v1/presence', array(), $ok, $f->now), $places[1]->answer('POST', '/v1/presence', array(), $ok, $f->now)), 'two may enter');
@@ -649,12 +694,14 @@ same(960, $bell->pace(), 'slower with a crowd');
 $f->now += 2000;
 $f->api->maintenance();
 same(array(), glob($dir . '/pipes/*'), 'old files are deleted');
+same('198.51.100.7', \ScptLink\Http::clientIp(array('REMOTE_ADDR' => '10.0.0.1', 'HTTP_X_FORWARDED_FOR' => '1.2.3.4, 198.51.100.7'), 'X-Forwarded-For'), 'the address the proxy saw, not the one the caller wrote');
 $nowhere = new Front($cfg, '');
 same(array(null, 'busy'), array($nowhere->answer('POST', '/v1/presence', array(), $ok, $f->now), Front::busy()[1]['error']), 'without a folder it still works');
-foreach (array_merge(glob($dir . '/slots/*'), array_filter(glob($dir . '/{,.}*', GLOB_BRACE), 'is_file')) as $x) {
+foreach (array_merge(glob($dir . '/slots/*'), glob($dir . '/mail/*'), array_filter(glob($dir . '/{,.}*', GLOB_BRACE), 'is_file')) as $x) {
 	unlink($x);
 }
 rmdir($dir . '/slots');
+rmdir($dir . '/mail');
 rmdir($dir . '/pipes');
 rmdir($dir);
 

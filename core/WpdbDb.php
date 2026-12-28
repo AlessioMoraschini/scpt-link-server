@@ -70,6 +70,22 @@ final class WpdbDb implements Db {
 		return $this->exec("INSERT IGNORE INTO $table ($columns) VALUES ($marks)", array_values($row)) > 0;
 	}
 
+	public function atomic($fn) {
+		for ($again = 1; ; $again--) {
+			$this->exec('START TRANSACTION');
+			try {
+				$result = $fn();
+				$this->exec('COMMIT');
+				return $result;
+			} catch (\Throwable $e) {
+				$this->exec('ROLLBACK');
+				if ($again === 0) {
+					throw $e;
+				}
+			}
+		}
+	}
+
 	public function lastInsertId() {
 		return (int) $this->wpdb->insert_id;
 	}

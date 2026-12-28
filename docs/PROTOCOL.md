@@ -20,7 +20,7 @@ The signed text is UTF-8, fields joined by `\n`, no trailing newline. `ts` is un
 ±5 minutes (`400 clock`, with `time` = server seconds, so the app can see the skew).
 
 ## GET /info
-`{ name, proto: 1, version, time, code_required, signatures, features: [directory,pipe,mailbox], limits: {...} }`
+`{ name, proto: 1, version, time, code_required, signatures, features: [directory,pipe,invites,contacts,letters,news], limits: {...} }`
 
 ## POST /presence  (directory)
 Announces "I am here" every ~60 s. Body: `key, handle, username, name, app, allow, sealed, ts, sig`.
@@ -73,13 +73,24 @@ a sequence number starting at 1, per side.
   chunks are deleted), and who arrives (`after=0`) when the other one has already left sees nobody (`peer: false`) and waits.
 Pipes expire 15 minutes after their last use.
 
-## Messages for offline contacts: mailbox
-A **box** is 32 random-looking bytes (64 hex) derived by the receiver and the sender from their shared secret; its **drop** is
-`hex(SHA-256(box bytes))`. Whoever knows the drop can deposit but not read; only the box reads.
-- `POST /mailbox/put/{drop}` `{ blob, ttl_days }` (base64, up to `mailbox_blob_max`) -> `201 { id }`. `507 box_full|server_full`.
-- `GET /mailbox/get/{box}?after=ID&limit=50` -> `{ items: [{id, ts, blob}] }`.
-- `POST /mailbox/ack/{box}` `{ upto }` deletes the messages with id <= upto.
-Blobs are sealed by the apps; the server cannot tell what they are.
+## POST /news  (feature `news`)
+One small question for a whole device: `{ pipes: "token/side/after,...", mail: "drop,..." }` -> `{ pipes: [i...], mail: [i...], next }`, the positions in the
+two lists that have something new. It is answered from small files, without the database (only now and then a single statement says that the resting
+pipes are still in use). An app with quiet chats asks this and polls a pipe only when it is named. `next` = the shortest pause before asking again, in
+milliseconds: it grows with the people online. `404 no_news` when the server cannot keep those files: then every pipe is polled as before.
+
+## Messages for who is away: letters  (feature `letters`)
+The receiver makes a random **box** (32 bytes, 64 hex) for each contact and gives the secret it comes from to that contact inside the encrypted chat; its
+**drop** is `hex(SHA-256(box bytes))`. Who knows the drop can leave letters, not read them; only the box takes them. The box of a contact changes with
+the sessions of the chat.
+- `POST /mail/put` `{ req, drop, ts, blob, sig }`: `blob` is base64, up to `mailbox_blob_max`; `req` is the handle of a registered user, who signs
+  `SCPT-LINK-MAIL-1 \n req \n ts \n drop \n hex(SHA-256(blob))` -> `201`. `429 rate_limited`: `rate_mail` (90) a minute for each person and `rate_mail_box` (40)
+  for each contact, counted only after the signature is good, so nobody can use up the limit of somebody else.
+  `507 box_full | sender_full | server_full`: no room until something is taken (200 letters for each contact, 500 and 1 MB for each person, 50 MB in all).
+- `POST /mail` `{ boxes: "box:after,..." }` (at most 200) -> `{ items: [{ box, id, blob }], more }`: `box` is the position in the list. What has
+  id <= `after` is deleted, so a letter goes away only when the app says that it is safe on its disk.
+Letters are deleted after 30 days. They are sealed by the apps and padded to a few sizes: the server cannot tell what they are.
+The old `/mailbox/...` calls are gone (`get` answers with nothing, for older apps).
 
 ## Limits and privacy
 `503 busy` (with `Retry-After`): too many requests at this moment, or no room for another chat (`requests_max`, `pipes_max`). It is not a failure of the

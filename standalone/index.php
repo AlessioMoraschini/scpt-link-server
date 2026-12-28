@@ -18,7 +18,7 @@ unset($query['r']);
 $cfg = new ScptLink\Config(isset($conf['settings']) ? $conf['settings'] : array());
 $front = new ScptLink\Front($cfg, ScptLink\Front::prepare(__DIR__ . '/data'));
 $answer = $front->answer($_SERVER['REQUEST_METHOD'], $route, $query, ScptLink\Http::headers($_SERVER), time(),
-	ScptLink\Http::clientIp($_SERVER, $cfg->get('trust_proxy_header')));
+	ScptLink\Http::clientIp($_SERVER, $cfg->get('trust_proxy_header')), array('ScptLink\Http', 'read'));
 if ($answer !== null) {
 	ScptLink\Http::send($answer[0], $answer[1]);
 	exit;
@@ -30,8 +30,7 @@ try {
 	exit;
 }
 $app['api']->setBell($front->bell());
-$raw = $_SERVER['REQUEST_METHOD'] === 'POST' ? (string) file_get_contents('php://input', false, null, 0, ScptLink\Http::MAX_BODY + 1) : '';
 list($status, $body) = $app['api']->handle(
-	$_SERVER['REQUEST_METHOD'], $route, $query, ScptLink\Http::body($raw), ScptLink\Http::headers($_SERVER),
+	$_SERVER['REQUEST_METHOD'], $route, $query, $front->body(), ScptLink\Http::headers($_SERVER),
 	ScptLink\Http::clientIp($_SERVER, $app['cfg']->get('trust_proxy_header')));
 ScptLink\Http::send($status, $body);

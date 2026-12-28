@@ -28,13 +28,18 @@ final class Config {
 		'pipe_chunk_max' => 24576,
 		'pipe_chunks_max' => 6000,
 		'mailbox_blob_max' => 49152,
+		// letters that wait: for one receiver from one sender, and of one sender in all (number, bytes)
 		'mailbox_per_box_max' => 200,
+		'mailbox_per_user_max' => 500,
+		'mailbox_user_bytes_max' => 1048576,
 		'mailbox_ttl_days_max' => 30,
 		'mailbox_total_max' => 52428800,
 		// requests per minute: any call from one address, presence updates and lookups of one user
 		'rate_ip' => 600,
 		'rate_presence' => 30,
 		'rate_lookup' => 60,
+		'rate_mail' => 90, // letters of one person a minute, and those for one contact
+		'rate_mail_box' => 40,
 		// invites by user name: sent in a minute by one user, waiting for one user
 		'rate_invite' => 5,
 		'invites_per_user_max' => 20,

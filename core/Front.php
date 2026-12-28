@@ -17,6 +17,7 @@ final class Front {
 	private $dir;
 	private $fast;
 	private $slot;
+	private $body = array();
 
 	/**
 	 * @param string $dir  folder of ours for the small files; '' = none (no limit of simultaneous requests, no polls without database)
@@ -30,7 +31,7 @@ final class Front {
 
 	/** Makes the folder; '' when it cannot be used */
 	public static function prepare($dir) {
-		foreach (array($dir . '/pipes', $dir . '/slots') as $d) {
+		foreach (array($dir . '/pipes', $dir . '/slots', $dir . '/mail') as $d) {
 			if (!is_dir($d) && !@mkdir($d, 0755, true) && !is_dir($d)) {
 				return '';
 			}
@@ -57,8 +58,16 @@ final class Front {
 		return new Bell($this->dir);
 	}
 
-	/** @return array|null [int status, array body] when the request ends here; null when the Api has to answer it */
-	public function answer($method, $route, array $query, array $headers, $now, $ip = '') {
+	/** What the caller sent, read by answer() */
+	public function body() {
+		return $this->body;
+	}
+
+	/**
+	 * @param callable|null $read gives the decoded body; called only for who has the code, and before a place is taken: who sends slowly keeps nobody out
+	 * @return array|null [int status, array body] when the request ends here; null when the Api has to answer it
+	 */
+	public function answer($method, $route, array $query, array $headers, $now, $ip = '', $read = null) {
 		$method = strtoupper($method);
 		$route = '/' . trim($route, '/');
 		if ($route === '/v1/info' && $method === 'GET') {
@@ -66,13 +75,28 @@ final class Front {
 			return array(200, self::info($this->cfg, $this->fast, $now) + array('seen' => (string) $ip));
 		}
 		$code = $this->cfg->get('access_code');
-		if ($code !== '' && !hash_equals($code, isset($headers['x-scpt-code']) ? (string) $headers['x-scpt-code'] : '') && !$this->sampled($now)) {
+		$known = $code === '' || hash_equals($code, isset($headers['x-scpt-code']) ? (string) $headers['x-scpt-code'] : '');
+		if (!$known && !$this->sampled($now)) {
 			return self::closed();
 		}
 		if ($method === 'GET' && preg_match('#^/v1/pipe/([0-9a-f]{64})/([01])$#', $route, $m) && isset($query['after']) && ctype_digit((string) $query['after'])) {
 			$quiet = $this->bell()->quiet($m[1], (int) $m[2], (int) $query['after'], $now);
 			if ($quiet !== null) {
 				return array(200, $quiet);
+			}
+		}
+		if ($known && $method === 'POST' && $read !== null) {
+			$this->body = call_user_func($read);
+			$b = $this->body;
+			if ($route === '/v1/news' && $this->dir !== '') {
+				$news = $this->bell()->news(isset($b['pipes']) && is_string($b['pipes']) ? $b['pipes'] : '', isset($b['mail']) && is_string($b['mail']) ? $b['mail'] : '', $now);
+				if ($news === null) {
+					return array(400, array('error' => 'bad_request', 'message' => 'pipes and mail are lists'));
+				}
+				if (!$news['due']) {
+					unset($news['due']);
+					return array(200, $news);
+				} // else the Api tells the database, for all of them together
 			}
 		}
 		return $this->enter() ? null : self::busy();
@@ -123,7 +147,7 @@ final class Front {
 			'time' => $now,
 			'code_required' => $cfg->get('access_code') !== '',
 			'signatures' => Crypto::haveOpenssl(),
-			'features' => array('directory', 'pipe', 'mailbox', 'invites', 'contacts'),
+			'features' => array('directory', 'pipe', 'invites', 'contacts', 'letters', 'news'),
 			'limits' => array(
 				'pipe_chunk_max' => $cfg->int('pipe_chunk_max'),
 				'pipe_wait_max' => 0, // no request ever waits: each one would hold a PHP process of the site

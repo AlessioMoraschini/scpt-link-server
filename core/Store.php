@@ -14,6 +14,7 @@ final class Store {
 	private $t;
 	/** @var Config */
 	private $cfg;
+	private $counted = array();
 
 	public function __construct(Db $db, $prefix, Config $cfg) {
 		$this->db = $db;
@@ -107,6 +108,7 @@ final class Store {
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE owner = ?", array($handle));
 		$this->db->exec("DELETE FROM {$this->t['invites']} WHERE owner = ? OR for_handle = ?", array($handle, $handle));
 		$this->db->exec("DELETE FROM {$this->t['calls']} WHERE owner = ? OR for_handle = ?", array($handle, $handle));
+		$this->db->exec("DELETE FROM {$this->t['letters']} WHERE owner = ?", array($handle));
 		return $this->db->exec("DELETE FROM {$this->t['users']} WHERE handle = ?", array($handle)) > 0;
 	}
 
@@ -117,6 +119,17 @@ final class Store {
 
 	/** Replaces the sealed addresses of {@code $owner}: for_handle => blob (the server cannot read them) */
 	public function setSealed($owner, array $blobs, $expires) {
+		$same = 0;
+		$rows = $this->db->all("SELECT for_handle, box FROM {$this->t['sealed']} WHERE owner = ?", array($owner));
+		foreach ($rows as $r) {
+			$same += isset($blobs[$r['for_handle']]) && $blobs[$r['for_handle']] === $r['box'] ? 1 : 0;
+		}
+		if ($same === count($blobs) && $same === count($rows)) { // nearly always: the address did not change
+			if ($rows) {
+				$this->db->exec("UPDATE {$this->t['sealed']} SET expires = ? WHERE owner = ?", array($expires, $owner));
+			}
+			return;
+		}
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE owner = ?", array($owner));
 		foreach ($blobs as $for => $blob) {
 			$this->db->insertIgnore($this->t['sealed'], array('owner' => $owner, 'for_handle' => $for, 'box' => $blob, 'expires' => $expires));
@@ -199,6 +212,10 @@ final class Store {
 	public function hit($key, $now, $limit) {
 		$minute = intdiv($now, 60);
 		$k = substr($key, 0, 80);
+		if ($this->db->driver() === 'mysql') { // one statement: it adds and tells the result
+			$n = $this->db->exec("INSERT INTO {$this->t['rate']} (k, mn, n) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE n = LAST_INSERT_ID(n + 1)", array($k, $minute));
+			return ($n === 1 ? 1 : $this->db->lastInsertId()) <= $limit;
+		}
 		if ($this->db->exec("UPDATE {$this->t['rate']} SET n = n + 1 WHERE k = ? AND mn = ?", array($k, $minute)) === 0) {
 			if (!$this->db->insertIgnore($this->t['rate'], array('k' => $k, 'mn' => $minute, 'n' => 1))) {
 				$this->db->exec("UPDATE {$this->t['rate']} SET n = n + 1 WHERE k = ? AND mn = ?", array($k, $minute));
@@ -208,7 +225,33 @@ final class Store {
 		return !$rows || (int) $rows[0]['n'] <= $limit;
 	}
 
+	/** Counters are added together and written once, at the end of the request (see flush) */
 	public function bump($metric, $by, $now) {
+		$key = intdiv($now, 3600) * 3600 . ' ' . $metric;
+		$this->counted[$key] = (isset($this->counted[$key]) ? $this->counted[$key] : 0) + $by;
+	}
+
+	public function flush() {
+		$counted = $this->counted;
+		$this->counted = array();
+		ksort($counted); // always in the same order: two requests cannot wait for each other
+		if ($counted && $this->db->driver() === 'mysql') {
+			$args = array();
+			foreach ($counted as $key => $by) {
+				list($hour, $metric) = explode(' ', $key);
+				array_push($args, (int) $hour, $metric, $by);
+			}
+			$this->db->exec("INSERT INTO {$this->t['stats']} (hr, metric, val) VALUES " . implode(', ', array_fill(0, count($counted), '(?, ?, ?)'))
+				. ' ON DUPLICATE KEY UPDATE val = val + VALUES(val)', $args);
+			return;
+		}
+		foreach ($counted as $key => $by) {
+			list($hour, $metric) = explode(' ', $key);
+			$this->count($metric, $by, (int) $hour);
+		}
+	}
+
+	private function count($metric, $by, $now) {
 		$hour = intdiv($now, 3600) * 3600;
 		if ($this->db->exec("UPDATE {$this->t['stats']} SET val = val + ? WHERE hr = ? AND metric = ?", array($by, $hour, $metric)) === 0) {
 			if (!$this->db->insertIgnore($this->t['stats'], array('hr' => $hour, 'metric' => $metric, 'val' => $by))) {
@@ -238,25 +281,24 @@ final class Store {
 		return $rows ? $rows[0] : null;
 	}
 
-	/** Marks this side as present; true when the pipe did not exist before */
-	public function pipeTouch($token, $side, $now) {
-		$isNew = $this->db->insertIgnore($this->t['pipe_state'], array('token' => $token, 'created' => $now, 'last_activity' => $now));
-		$this->db->exec("UPDATE {$this->t['pipe_state']} SET seen$side = ?, last_activity = ? WHERE token = ?", array($now, $now, $token));
-		return $isNew;
+	public function atomic($fn) {
+		return $this->db->atomic($fn);
 	}
 
 	/**
-	 * Like pipeTouch, for a request that comes from the client: a side that had closed starts again from nothing. The two sides
-	 * always meet with the same token until they succeed, so what a failed attempt left must not stop the next one.
+	 * This side is here. {@code $state} is what pipeState said, null for a pipe that begins now. A side that had closed starts again from
+	 * nothing: the two sides always meet with the same token until they succeed, so what a failed attempt left must not stop the next one.
+	 *
+	 * @param int $bytes of a chunk that goes with it, 0 = none
 	 */
-	public function pipeEnter($token, $side, $now) {
-		$isNew = $this->pipeTouch($token, $side, $now);
-		$state = $this->pipeState($token);
-		if ($state !== null && (int) $state['closed' . $side] === 1) {
+	public function pipeEnter($token, $side, $state, $now, $bytes = 0) {
+		if ($state === null) {
+			$this->db->insertIgnore($this->t['pipe_state'], array('token' => $token, 'created' => $now, 'last_activity' => $now));
+		} elseif ((int) $state['closed' . $side] === 1) {
 			$this->pipeClear($token, $side);
-			$this->db->exec("UPDATE {$this->t['pipe_state']} SET closed$side = 0 WHERE token = ?", array($token));
 		}
-		return $isNew;
+		$this->db->exec("UPDATE {$this->t['pipe_state']} SET seen$side = ?, last_activity = ?, closed$side = 0, chunks = chunks + ?, bytes = bytes + ? WHERE token = ?",
+			array($now, $now, $bytes > 0 ? 1 : 0, $bytes, $token));
 	}
 
 	private function pipeClear($token, $side) {
@@ -272,11 +314,7 @@ final class Store {
 				$this->pipeClear($token, $side);
 			}
 		}
-		$inserted = $this->db->insertIgnore($this->t['pipes'], array('token' => $token, 'side' => $side, 'seq' => $seq, 'data' => $data, 'created' => $now));
-		if ($inserted) {
-			$this->db->exec("UPDATE {$this->t['pipe_state']} SET chunks = chunks + 1, bytes = bytes + ? WHERE token = ?", array(strlen($data), $token));
-		}
-		return $inserted;
+		return $this->db->insertIgnore($this->t['pipes'], array('token' => $token, 'side' => $side, 'seq' => $seq, 'data' => $data, 'created' => $now));
 	}
 
 	public function pipeChunks($token, $fromSide, $after, $limit) {
@@ -293,6 +331,26 @@ final class Store {
 	}
 
 	/** Chats where both sides are there: an invite that waits, or somebody who waits alone, takes no room */
+	/** Marks these sides as present. @param array $sides of array(token, side). @return array token => true of those that exist and are open */
+	public function pipesAlive(array $sides, $now) {
+		$tokens = array(array(), array());
+		foreach ($sides as $p) {
+			$tokens[$p[1]][] = $p[0];
+		}
+		$alive = array();
+		foreach ($tokens as $side => $list) {
+			if (!$list) {
+				continue;
+			}
+			$in = implode(', ', array_fill(0, count($list), '?'));
+			foreach ($this->db->all("SELECT token FROM {$this->t['pipe_state']} WHERE token IN ($in) AND closed$side = 0", $list) as $r) {
+				$alive[$r['token']] = true;
+			}
+			$this->db->exec("UPDATE {$this->t['pipe_state']} SET seen$side = ?, last_activity = ? WHERE token IN ($in) AND closed$side = 0", array_merge(array($now, $now), $list));
+		}
+		return $alive;
+	}
+
 	public function pipesActive($now) {
 		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['pipe_state']} WHERE seen0 >= ? AND seen1 >= ? AND closed0 = 0 AND closed1 = 0",
 			array($now - 60, $now - 60));
@@ -301,36 +359,60 @@ final class Store {
 
 	// --------------------------------------------------------------------------------------------- mailbox
 
-	/** @return int|string id of the message, or 'box_full' / 'server_full' */
-	public function mailPut($drop, $data, $now, $expires) {
-		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['mailbox']} WHERE drop_id = ?", array($drop));
+	/**
+	 * Keeps a sealed letter until its receiver takes it. The same letter again changes nothing.
+	 *
+	 * @return string 'ok', or 'box_full', 'sender_full', 'server_full'
+	 */
+	public function mailPut($owner, $drop, $data, $now, $expires) {
+		$rows = $this->db->all("SELECT COUNT(*) AS c, COALESCE(SUM(size), 0) AS s FROM {$this->t['letters']} WHERE owner = ?", array($owner));
+		if ((int) $rows[0]['c'] >= $this->cfg->int('mailbox_per_user_max') || (int) $rows[0]['s'] + strlen($data) > $this->cfg->int('mailbox_user_bytes_max')) {
+			return 'sender_full';
+		}
+		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['letters']} WHERE drop_id = ?", array($drop));
 		if ((int) $rows[0]['c'] >= $this->cfg->int('mailbox_per_box_max')) {
 			return 'box_full';
 		}
 		if ($this->mailBytes() + strlen($data) > $this->cfg->int('mailbox_total_max')) {
 			return 'server_full';
 		}
-		$this->db->exec("INSERT INTO {$this->t['mailbox']} (drop_id, data, size, created, expires) VALUES (?, ?, ?, ?, ?)",
-			array($drop, $data, strlen($data), $now, $expires));
-		return $this->db->lastInsertId();
+		$this->db->insertIgnore($this->t['letters'], array('drop_id' => $drop, 'tag' => substr(hash('sha256', $data), 0, 32), 'owner' => $owner, 'data' => $data,
+			'size' => strlen($data), 'expires' => $expires));
+		return 'ok';
 	}
 
-	public function mailList($drop, $after, $limit, $now) {
-		return $this->db->all("SELECT id, data, created FROM {$this->t['mailbox']} WHERE drop_id = ? AND id > ? AND expires >= ?
-			ORDER BY id LIMIT " . (int) $limit, array($drop, $after, $now));
+	/** Deletes what was read: drop => last id read */
+	public function mailRead(array $read) {
+		foreach ($read as $drop => $upto) {
+			$this->db->exec("DELETE FROM {$this->t['letters']} WHERE drop_id = ? AND id <= ?", array($drop, $upto));
+		}
 	}
 
-	public function mailAck($drop, $upto) {
-		return $this->db->exec("DELETE FROM {$this->t['mailbox']} WHERE drop_id = ? AND id <= ?", array($drop, $upto));
+	/** The letters waiting in these drops, oldest first, up to about {@code $bytes}; a row more than what fits says that there is more */
+	public function mailFor(array $drops, $bytes, $now) {
+		if (!$drops) {
+			return array();
+		}
+		$in = implode(', ', array_fill(0, count($drops), '?'));
+		$ids = array();
+		$sum = 0;
+		foreach ($this->db->all("SELECT id, size FROM {$this->t['letters']} WHERE drop_id IN ($in) AND expires >= ? ORDER BY id LIMIT 200", array_merge($drops, array($now))) as $r) {
+			$ids[] = (int) $r['id'];
+			$sum += (int) $r['size'];
+			if ($sum >= $bytes) {
+				break;
+			}
+		}
+		return $ids ? $this->db->all("SELECT id, drop_id, data FROM {$this->t['letters']} WHERE id IN (" . implode(', ', $ids) . ') ORDER BY id') : array();
 	}
 
 	public function mailBytes() {
-		$rows = $this->db->all("SELECT COALESCE(SUM(size), 0) AS s FROM {$this->t['mailbox']}");
+		$rows = $this->db->all("SELECT COALESCE(SUM(size), 0) AS s FROM {$this->t['letters']}");
 		return (int) $rows[0]['s'];
 	}
 
 	public function mailCount() {
-		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['mailbox']}");
+		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['letters']}");
 		return (int) $rows[0]['c'];
 	}
 
@@ -339,7 +421,7 @@ final class Store {
 	public function cleanup($now) {
 		$this->db->exec("DELETE FROM {$this->t['pipes']} WHERE created < ?", array($now - $this->cfg->int('pipe_ttl')));
 		$this->db->exec("DELETE FROM {$this->t['pipe_state']} WHERE last_activity < ?", array($now - $this->cfg->int('pipe_ttl')));
-		$this->db->exec("DELETE FROM {$this->t['mailbox']} WHERE expires < ?", array($now));
+		$this->db->exec("DELETE FROM {$this->t['letters']} WHERE expires < ?", array($now));
 		$this->db->exec("DELETE FROM {$this->t['rate']} WHERE mn < ?", array(intdiv($now, 60) - 60));
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE expires < ?", array($now));
 		$this->db->exec("DELETE FROM {$this->t['invites']} WHERE expires < ?", array($now));

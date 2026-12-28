@@ -5,7 +5,7 @@ Meeting point for the secure chat of [ScreepT](https://github.com/AlessioMorasch
 - **Directory**: who is online, and at which address: the address is encrypted by the app for each contact, the server never keeps a readable IP.
 - **Live relay**: two people behind routers that cannot be reached chat through the server; the session is end-to-end
   encrypted by the apps, the server only passes bytes.
-- **Mailbox**: sealed messages for contacts who are offline.
+- **Letters**: sealed messages for contacts who are away, deleted as soon as they are received.
 - **Dashboard**: online users, traffic, connections, messages, with charts (inline SVG, no external library).
 
 It cannot read anything: no keys, no plain text. Each chat in ScreepT chooses pure peer to peer or "also through the server". See [docs/PROTOCOL.md](docs/PROTOCOL.md) and, for operators in the EU, [PRIVACY.md](PRIVACY.md).

@@ -19,16 +19,15 @@ $scptHeaders = ScptLink\Http::headers($_SERVER);
 $scptConfig = new ScptLink\Config($scptGate['settings']);
 $scptFront = new ScptLink\Front($scptConfig, $scptGate['dir'] === '' ? '' : $scptData, $scptGate['fast']);
 $scptAnswer = $scptFront->answer($_SERVER['REQUEST_METHOD'], $scptRoute, $_GET, $scptHeaders, time(),
-	ScptLink\Http::clientIp($_SERVER, $scptConfig->get('trust_proxy_header')));
+	ScptLink\Http::clientIp($_SERVER, $scptConfig->get('trust_proxy_header')), array('ScptLink\Http', 'read'));
 if ($scptAnswer === null) {
 	define('SHORTINIT', true);
 	define('DONOTCACHEPAGE', true);
 	require dirname(__DIR__, 3) . '/wp-load.php';
 	$scptApi = new ScptLink\Api(new ScptLink\Store(new ScptLink\WpdbDb($GLOBALS['wpdb']), $scptGate['prefix'], $scptConfig), $scptConfig);
 	$scptApi->setBell($scptFront->bell());
-	$scptRaw = $_SERVER['REQUEST_METHOD'] === 'POST' ? (string) file_get_contents('php://input', false, null, 0, ScptLink\Http::MAX_BODY + 1) : '';
 	// WordPress adds slashes to $_GET: only digits are read from it
-	$scptAnswer = $scptApi->handle($_SERVER['REQUEST_METHOD'], $scptRoute, $_GET, ScptLink\Http::body($scptRaw), $scptHeaders,
+	$scptAnswer = $scptApi->handle($_SERVER['REQUEST_METHOD'], $scptRoute, $_GET, $scptFront->body(), $scptHeaders,
 		ScptLink\Http::clientIp($_SERVER, $scptConfig->get('trust_proxy_header')));
 }
 ScptLink\Http::send($scptAnswer[0], $scptAnswer[1]);

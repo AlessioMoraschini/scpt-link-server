@@ -1,6 +1,6 @@
 <?php
 /*
- * A stand-in for WordPress' $wpdb on top of PDO/SQLite: the same prepare() rules (%s quoted, %d integer), query(),
+ * A stand-in for WordPress' $wpdb on top of PDO/MySQL: the same prepare() rules (%s quoted, %d integer), query(),
  * get_results(), insert_id, last_error, suppress_errors(). It lets the tests run the core through WpdbDb without WordPress.
  */
 
@@ -35,7 +35,6 @@ final class FakeWpdb {
 	public function query($sql) {
 		$this->last_error = '';
 		try {
-			$sql = preg_replace('/^INSERT IGNORE/', 'INSERT OR IGNORE', $sql);
 			$n = $this->pdo->exec($sql);
 			$this->insert_id = (int) $this->pdo->lastInsertId();
 			return $n;

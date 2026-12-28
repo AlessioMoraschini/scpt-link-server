@@ -2,7 +2,7 @@
 /*
  * Plugin Name: SCPT Link Server
  * Description: Meeting point for ScreepT secure chat: finds contacts by name and current address, relays live encrypted chats and keeps sealed messages for contacts who are offline. It cannot read anything. Dashboard with online users and statistics.
- * Version: 0.1.4
+ * Version: 0.1.5
  * Requires PHP: 7.2
  * Requires at least: 5.2
  * Author: AM-Design-Development
@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('SCPT_LINK_PLUGIN_FILE', __FILE__);
-define('SCPT_LINK_DB_VERSION', '4');
+define('SCPT_LINK_DB_VERSION', '5');
 /** The diary turned on without an end (Unix time, year 2100) */
 define('SCPT_LINK_NO_END', 4102444800);
 
@@ -79,7 +79,8 @@ function scpt_link_write_gate() {
 	$file = scpt_link_dir() . '/gate.php';
 	$text = "<?php\nif (!defined('SCPT_LINK_GATE')) {\n\texit;\n}\nreturn "
 		. var_export(array('dir' => $dir, 'fast' => $fast, 'prefix' => scpt_link_prefix(), 'settings' => scpt_link_settings()), true) . ";\n";
-	$new = $file . '.new';
+	$new = scpt_link_dir() . '/gate-new.php'; // it ends in .php: it holds the access code and must never be served as text
+	@unlink($file . '.new'); // as it was called in 0.1.4
 	if (@file_put_contents($new, $text, LOCK_EX) === strlen($text)) {
 		@chmod($new, 0640);
 		@rename($new, $file);
@@ -124,7 +125,7 @@ add_action('plugins_loaded', function () {
 		return;
 	}
 	$answer = scpt_link_front()->answer($_SERVER['REQUEST_METHOD'], $m[1], $_GET, ScptLink\Http::headers($_SERVER), time(),
-		ScptLink\Http::clientIp($_SERVER, scpt_link_config()->get('trust_proxy_header')));
+		ScptLink\Http::clientIp($_SERVER, scpt_link_config()->get('trust_proxy_header')), array('ScptLink\Http', 'read'));
 	if ($answer !== null) {
 		ScptLink\Http::send($answer[0], $answer[1]);
 		exit;

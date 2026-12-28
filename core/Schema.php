@@ -13,7 +13,7 @@ final class Schema {
 	/** Names of the tables with the prefix applied */
 	public static function names($prefix) {
 		$names = array();
-		foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'sealed', 'invites', 'calls', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $n) {
+		foreach (array('users', 'pipes', 'pipe_state', 'letters', 'sealed', 'invites', 'calls', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $n) {
 			$names[$n] = $prefix . $n;
 		}
 		return $names;
@@ -83,16 +83,19 @@ final class Schema {
 			bytes BIGINT NOT NULL DEFAULT 0
 		)$tail";
 		$s[] = "CREATE INDEX IF NOT EXISTS {$t['pipe_state']}_activity ON {$t['pipe_state']} (last_activity)";
-		$s[] = "CREATE TABLE IF NOT EXISTS {$t['mailbox']} (
+		$s[] = "DROP TABLE IF EXISTS {$prefix}mailbox"; // before 0.1.5; no app ever left anything there
+		$s[] = "CREATE TABLE IF NOT EXISTS {$t['letters']} (
 			id $id,
 			drop_id VARCHAR(64) NOT NULL,
+			tag VARCHAR(32) NOT NULL,
+			owner VARCHAR(32) NOT NULL,
 			data $long NOT NULL,
 			size INT NOT NULL,
-			created BIGINT NOT NULL,
 			expires BIGINT NOT NULL
 		)$tail";
-		$s[] = "CREATE INDEX IF NOT EXISTS {$t['mailbox']}_drop ON {$t['mailbox']} (drop_id, id)";
-		$s[] = "CREATE INDEX IF NOT EXISTS {$t['mailbox']}_expires ON {$t['mailbox']} (expires)";
+		$s[] = "CREATE UNIQUE INDEX IF NOT EXISTS {$t['letters']}_drop ON {$t['letters']} (drop_id, tag)";
+		$s[] = "CREATE INDEX IF NOT EXISTS {$t['letters']}_owner ON {$t['letters']} (owner, size)";
+		$s[] = "CREATE INDEX IF NOT EXISTS {$t['letters']}_expires ON {$t['letters']} (expires)";
 		$s[] = "CREATE TABLE IF NOT EXISTS {$t['rate']} (
 			k VARCHAR(80) NOT NULL,
 			mn BIGINT NOT NULL,

@@ -10,7 +10,7 @@
 | The person's address (IP:port) | **no**: encrypted by the app for each contact with a key only the two share | `ip_ttl` (10 min) after the last update |
 | Live chat data (pipe) | **no**: end-to-end encrypted, opaque; only its size and timing are visible | until picked up, at most `pipe_ttl` (15 min) |
 | Sealed invites by user name, with the handles of who sends and who receives | **no** for the invite: encrypted for the receiver; the handles are pseudonymous | until picked up or expired (at most 1 day) |
-| Sealed offline messages (mailbox) | **no**: sealed by the apps | until picked up or expired (at most 30 days) |
+| Sealed messages for who is away (letters), with the handle of who left them and a random name for the box | **no** for the message: sealed by the apps, and padded; the handle is pseudonymous | until the receiver has them on their device, at most 30 days |
 | Rate-limit counters | a daily-salted hash of the address, never the address | about 1 hour |
 | Small files that spare the database (`uploads/scpt-link`) | only a number and a time for each live chat; their names are hashes | until `pipe_ttl` (15 min) after the last use |
 | Statistics (dashboard) | counters per hour, no identifiers | `stats_retention_days` (120) |

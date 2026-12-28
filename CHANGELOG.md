@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5
+- Messages wait here for who is away: sealed by the app, deleted as soon as the receiver has them, at most 30 days. Before, both had to be online at the same moment.
+- One question for a whole device: "is there anything new?", answered from tiny files without the database. Quiet chats no longer ask one by one.
+- Less work for the database: from 12 to 7 statements for a piece of chat sent, from 36 to 14 for a presence with 20 contacts.
+- Limits for each person and for each contact (90 and 40 messages a minute, 200 waiting for each contact, 500 and 1 MB for each person); they are counted only
+  after the signature is checked, so nobody can use up the limit of somebody else.
+- The body of a request is read only when the access code is right.
+- Behind more than one proxy the counter of the requests uses the last forwarded address, the one that cannot be made up.
+
 ## 0.1.4
 - One presence update now tells everything about the contacts of the person (online, sealed address, who is looking for them): before it took one call for
   each contact, again and again. Only people who list each other learn anything, as before.

@@ -12,9 +12,11 @@ namespace ScptLink;
 final class Api {
 
 	const PROTOCOL = 1;
-	const VERSION = '0.1.4';
+	const VERSION = '0.1.5';
 	/** Signed requests older/newer than this (milliseconds) are refused */
 	const CLOCK_SKEW_MS = 300000;
+	/** About how much one answer with letters holds */
+	const MAIL_BYTES = 262144;
 
 	/** @var Store */
 	private $store;
@@ -56,10 +58,15 @@ final class Api {
 		$this->result = 'ok';
 		$answer = $this->answer($method, $route, $query, $body, $headers, $ip);
 		try {
+			$this->store->flush();
+		} catch (\Throwable $e) {
+			// a count that is lost stops nobody
+		}
+		try {
 			$now = $this->now();
 			$diary = $this->store->diary();
 			if ($diary->isOn($now)) {
-				$what = preg_match('#^/?v1/(info|presence|lookup|invite|forget|pipe|mailbox)(/|$)#', $route, $m) ? $m[1] : 'other';
+				$what = preg_match('#^/?v1/(info|presence|lookup|invite|forget|pipe|mail|news)(/|$)#', $route, $m) ? $m[1] : 'other';
 				if ($answer[0] >= 400) {
 					$diary->line($this->who, $what, $this->result === 'ok' ? $answer[1]['error'] : $this->result, $this->detail, $now);
 				} elseif ($what === 'presence' || $what === 'lookup') {
@@ -91,7 +98,7 @@ final class Api {
 		$ip = filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '0.0.0.0';
 		if ($this->autoCleanup && mt_rand(1, 200) === 1) {
 			$this->store->cleanup($now);
-			$this->bell->cleanup($now, $this->cfg->int('pipe_ttl'));
+				$this->bell->cleanup($now, $this->cfg->int('pipe_ttl'), $this->cfg->int('mailbox_ttl_days_max'));
 		}
 		try {
 			if ($route === '/v1/info' && $method === 'GET') {
@@ -137,17 +144,17 @@ final class Api {
 				}
 				return $this->error(405, 'method', 'Use GET or POST');
 			}
-			if (preg_match('#^/v1/mailbox/(put|get|ack)/([0-9a-f]{64})$#', $route, $m)) {
-				if ($m[1] === 'put' && $method === 'POST') {
-					return $this->mailPut($m[2], $body, $now);
-				}
-				if ($m[1] === 'get' && $method === 'GET') {
-					return $this->mailGet($m[2], $query, $now);
-				}
-				if ($m[1] === 'ack' && $method === 'POST') {
-					return $this->mailAck($m[2], $body);
-				}
-				return $this->error(405, 'method', 'Wrong method for this call');
+			if ($method === 'POST' && $route === '/v1/mail/put') {
+				return $this->mailPut($body, $now);
+			}
+			if ($method === 'POST' && $route === '/v1/mail') {
+				return $this->mail($body, $now);
+			}
+			if ($method === 'POST' && $route === '/v1/news') {
+				return $this->news($body, $now);
+			}
+			if ($method === 'GET' && preg_match('#^/v1/mailbox/get/[0-9a-f]{64}$#', $route)) {
+				return array(200, array('items' => array())); // Android 0.6.1 asks it to know whether its code is good
 			}
 			return $this->error(404, 'not_found', 'Unknown call');
 		} catch (\Throwable $e) {
@@ -160,7 +167,7 @@ final class Api {
 	/** Housekeeping, called by the adapters now and then (cron) */
 	public function maintenance() {
 		$this->store->cleanup($this->now());
-		$this->bell->cleanup($this->now(), $this->cfg->int('pipe_ttl'));
+		$this->bell->cleanup($this->now(), $this->cfg->int('pipe_ttl'), $this->cfg->int('mailbox_ttl_days_max'));
 	}
 
 	// ---------------------------------------------------------------------------------------------- info
@@ -262,6 +269,7 @@ final class Api {
 			$this->store->bump('new_users', 1, $now);
 		}
 		$online = $this->store->onlineCount($now);
+		$this->bell->people($online);
 		if ($result === 'created' || mt_rand(1, 10) === 1) {
 			$this->store->peak('online_max', $online, $now); // a sample is enough, and it is a write less for everybody
 		}
@@ -413,18 +421,21 @@ final class Api {
 		if (strlen($data) > $this->cfg->int('pipe_chunk_max')) {
 			return $this->error(413, 'too_large', 'The chunk is too large');
 		}
-		if ($this->noRoom($token, $now)) {
+		$state = $this->store->pipeState($token);
+		if ($state === null && $this->noRoom($now)) {
 			return $this->busy();
 		}
-		if ($this->store->pipeEnter($token, $side, $now)) {
-			$this->store->bump('pipe_new', 1, $now);
-		}
-		$state = $this->store->pipeState($token);
 		if ($state !== null && (int) $state['chunks'] >= $this->cfg->int('pipe_chunks_max')) {
 			return $this->error(429, 'pipe_full', 'This pipe carried too much; open a new one');
 		}
-		$inserted = $this->store->pipePut($token, $side, $seq, $data, $now);
+		$inserted = $this->store->atomic(function () use ($token, $side, $state, $seq, $data, $now) {
+			$this->store->pipeEnter($token, $side, $state, $now, strlen($data));
+			return $this->store->pipePut($token, $side, $seq, $data, $now);
+		});
 		$this->bell->ring($token, $side, $seq);
+		if ($state === null) {
+			$this->store->bump('pipe_new', 1, $now);
+		}
 		if ($inserted) {
 			$this->store->bump('pipe_chunks', 1, $now);
 			$this->store->bump('pipe_bytes', (int) (strlen($data) * 3 / 4) - substr_count(substr($data, -2), '='), $now);
@@ -437,18 +448,25 @@ final class Api {
 		if ($after === null || $after < 0) {
 			return $this->error(400, 'bad_request', 'after is an integer from 0');
 		}
-		if ($this->noRoom($token, $now)) {
+		$state = $this->store->pipeState($token);
+		if ($state === null && $this->noRoom($now)) {
 			return $this->busy();
 		}
 		$other = 1 - $side;
-		if ($this->store->pipeEnter($token, $side, $now)) {
+		$rows = $this->store->atomic(function () use ($token, $side, $other, $state, $after, $now) {
+			$this->store->pipeEnter($token, $side, $state, $now);
+			if ($after > 0) {
+				$this->store->pipeAck($token, $other, $after);
+			}
+			return $this->store->pipeChunks($token, $other, $after, 64);
+		});
+		$this->bell->entered($token, $side, $now);
+		if ($state === null) {
 			$this->store->bump('pipe_new', 1, $now);
 		}
-		$this->bell->entered($token, $side, $now);
-		$this->bell->crowd($this->store->pipesActive($now));
-		$this->store->pipeAck($token, $other, $after);
-		$state = $this->store->pipeState($token);
-		$rows = $this->store->pipeChunks($token, $other, $after, 64);
+		if ($state === null || mt_rand(1, 5) === 1) {
+			$this->bell->crowd($this->store->pipesActive($now));
+		}
 		$left = $state !== null && (int) $state['closed' . $other] === 1;
 		$gone = $left && $after === 0; // it left before we read anything: an earlier attempt, so wait for the next one
 		if ($gone) {
@@ -468,8 +486,8 @@ final class Api {
 	}
 
 	/** A chat that begins when there are already too many: those that are there go on */
-	private function noRoom($token, $now) {
-		return $this->store->pipeState($token) === null && $this->store->pipesActive($now) >= $this->cfg->int('pipes_max');
+	private function noRoom($now) {
+		return $this->store->pipesActive($now) >= $this->cfg->int('pipes_max');
 	}
 
 	private function busy() {
@@ -479,57 +497,109 @@ final class Api {
 	}
 
 	private function pipeClose($token, $side, $now) {
-		$this->store->pipeTouch($token, $side, $now);
 		$this->store->pipeClose($token, $side, $now);
 		$this->bell->close($token, $side);
 		return array(200, array('ok' => true));
 	}
 
-	// -------------------------------------------------------------------------------------------- mailbox
+	// -------------------------------------------------------------------------------------------- news and letters
 
-	private function mailPut($drop, array $b, $now) {
+	/** Here when some of the pipes have to be marked as alive in the database: one statement for all */
+	private function news(array $b, $now) {
+		if (!$this->bell->works()) { // a server without the small files: everything has to be asked for
+			return $this->error(404, 'no_news', 'This server cannot tell');
+		}
+		$news = $this->bell->news(isset($b['pipes']) && is_string($b['pipes']) ? $b['pipes'] : '', isset($b['mail']) && is_string($b['mail']) ? $b['mail'] : '', $now);
+		if ($news === null) {
+			return $this->error(400, 'bad_request', 'pipes and mail are lists');
+		}
+		$alive = $news['due'] ? $this->store->pipesAlive($news['due'], $now) : array();
+		foreach ($news['due'] as $i => $p) {
+			if (isset($alive[$p[0]])) {
+				$this->bell->entered($p[0], $p[1], $now);
+			} else {
+				$news['pipes'][] = $i; // the server does not know it any more: it has to begin again
+			}
+		}
+		if ($alive) {
+			$this->bell->crowd($this->store->pipesActive($now));
+		}
+		unset($news['due']);
+		return array(200, $news);
+	}
+
+	/** Leaves a sealed letter. Signed, so that nobody can fill the server without being stopped by the limits of one person. */
+	private function mailPut(array $b, $now) {
+		$req = isset($b['req']) && is_string($b['req']) ? $b['req'] : '';
+		$drop = isset($b['drop']) && is_string($b['drop']) ? $b['drop'] : '';
 		$blob = isset($b['blob']) && is_string($b['blob']) ? $b['blob'] : '';
-		$days = $this->intOf(isset($b['ttl_days']) ? $b['ttl_days'] : 7);
-		if ($blob === '' || !$this->isBase64($blob) || $days === null || $days < 1) {
-			return $this->error(400, 'bad_request', 'blob is base64, ttl_days an integer from 1');
+		$ts = $this->intOf(isset($b['ts']) ? $b['ts'] : null);
+		if (!preg_match('/^[0-9a-f]{32}$/', $req) || !preg_match('/^[0-9a-f]{64}$/', $drop) || $ts === null || $blob === '' || !$this->isBase64($blob)) {
+			return $this->error(400, 'bad_request', 'req, drop, ts and a base64 blob are needed');
 		}
 		if (strlen($blob) > $this->cfg->int('mailbox_blob_max')) {
 			return $this->error(413, 'too_large', 'The message is too large');
 		}
-		$days = min($days, $this->cfg->int('mailbox_ttl_days_max'));
-		$id = $this->store->mailPut($drop, $blob, $now, $now + $days * 86400);
-		if ($id === 'box_full' || $id === 'server_full') {
-			return $this->error(507, $id, 'No room for this message');
+		if (abs($now * 1000 - $ts) > self::CLOCK_SKEW_MS) {
+			return $this->error(400, 'clock', 'The time of the request is too far from the server time', array('time' => $now));
 		}
+		$me = $this->store->user($req);
+		$der = $me === null ? null : Crypto::parseKey($me['pubkey']);
+		if ($der === null || !Crypto::verify($der, implode("\n", array('SCPT-LINK-MAIL-1', $req, $ts, $drop, hash('sha256', $blob))), isset($b['sig']) ? $b['sig'] : null)) {
+			$this->store->bump('denied', 1, $now);
+			return $this->error(403, 'bad_signature', 'Register first, then sign the letter with the same key');
+		}
+		$this->who = $req;
+		// only now: nobody can use up what belongs to somebody else
+		if (!$this->store->hit('mail:' . $req, $now, $this->cfg->int('rate_mail')) || !$this->store->hit('box:' . $drop, $now, $this->cfg->int('rate_mail_box'))) {
+			$this->store->bump('ratelimited', 1, $now);
+			return $this->error(429, 'rate_limited', 'Letters are limited');
+		}
+		$result = $this->store->mailPut($req, $drop, $blob, $now, $now + $this->cfg->int('mailbox_ttl_days_max') * 86400);
+		if ($result !== 'ok') {
+			return $this->error(507, $result, 'No room for this message');
+		}
+		$this->bell->mailLeft($drop);
 		$this->store->bump('mb_put', 1, $now);
 		$this->store->bump('mb_bytes', strlen($blob), $now);
-		return array(201, array('ok' => true, 'id' => $id));
+		return array(201, array('ok' => true));
 	}
 
-	private function mailGet($box, array $query, $now) {
-		$after = $this->intOf(isset($query['after']) ? $query['after'] : 0);
-		$limit = $this->intOf(isset($query['limit']) ? $query['limit'] : 50);
-		if ($after === null || $after < 0 || $limit === null || $limit < 1) {
-			return $this->error(400, 'bad_request', 'after and limit are integers');
+	/** All the boxes of a device in one call: boxes = "box:after,box:after"; what was read (id <= after) is deleted, what waits is given */
+	private function mail(array $b, $now) {
+		$boxes = isset($b['boxes']) && is_string($b['boxes']) && $b['boxes'] !== '' ? explode(',', $b['boxes']) : array();
+		$drops = array();
+		$read = array();
+		$marked = array();
+		foreach ($boxes as $i => $entry) {
+			if (count($boxes) > 200 || !preg_match('/^([0-9a-f]{64}):([0-9]{1,18})$/', $entry, $m)) {
+				return $this->error(400, 'bad_request', 'boxes holds at most 200 box:id');
+			}
+			$drop = hash('sha256', hex2bin($m[1]));
+			$drops[$drop] = $i;
+			if ((int) $m[2] > 0) {
+				$read[$drop] = (int) $m[2];
+			}
+			if ($this->bell->mailTaken($drop)) {
+				$marked[] = $drop;
+			}
 		}
-		$drop = hash('sha256', hex2bin($box));
+		$this->store->mailRead($read);
 		$items = array();
-		foreach ($this->store->mailList($drop, $after, min($limit, 50), $now) as $r) {
-			$items[] = array('id' => (int) $r['id'], 'ts' => (int) $r['created'], 'blob' => $r['data']);
+		$sum = 0;
+		foreach ($this->store->mailFor(array_keys($drops), self::MAIL_BYTES, $now) as $r) {
+			$items[] = array('box' => $drops[$r['drop_id']], 'id' => (int) $r['id'], 'blob' => $r['data']);
+			$sum += strlen($r['data']);
+			$this->bell->mailLeft($r['drop_id']); // until it is said to be read
 		}
 		if ($items) {
 			$this->store->bump('mb_get', count($items), $now);
 		}
-		return array(200, array('items' => $items));
-	}
-
-	private function mailAck($box, array $b) {
-		$upto = $this->intOf(isset($b['upto']) ? $b['upto'] : null);
-		if ($upto === null || $upto < 0) {
-			return $this->error(400, 'bad_request', 'upto is an integer');
+		$more = $sum >= self::MAIL_BYTES || count($items) >= 200;
+		foreach ($more ? $marked : array() as $drop) {
+			$this->bell->mailLeft($drop); // one of them may be the one that did not fit
 		}
-		$n = $this->store->mailAck(hash('sha256', hex2bin($box)), $upto);
-		return array(200, array('ok' => true, 'removed' => $n));
+		return array(200, array('items' => $items, 'more' => $more));
 	}
 
 	// ---------------------------------------------------------------------------------------------- helpers

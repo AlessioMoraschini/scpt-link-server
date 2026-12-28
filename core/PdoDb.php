@@ -49,6 +49,22 @@ final class PdoDb implements Db {
 		return $this->exec("$verb INTO $table ($columns) VALUES ($marks)", array_values($row)) > 0;
 	}
 
+	public function atomic($fn) {
+		for ($again = 1; ; $again--) {
+			$this->pdo->beginTransaction();
+			try {
+				$result = $fn();
+				$this->pdo->commit();
+				return $result;
+			} catch (\Throwable $e) {
+				$this->pdo->rollBack();
+				if ($again === 0) {
+					throw $e;
+				}
+			}
+		}
+	}
+
 	public function lastInsertId() {
 		return (int) $this->pdo->lastInsertId();
 	}
