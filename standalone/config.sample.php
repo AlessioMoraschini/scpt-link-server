@@ -18,6 +18,7 @@ return array(
 	'settings' => array(
 		'server_name' => 'SCPT Link Server',
 		// 'access_code' => 'a long random string',
+		// personal codes (php standalone/person.php "Mario" makes a line):  'access_mode' => 2, 'access_people' => array( ... ),
 		// 'trust_proxy_header' => 'X-Forwarded-For',
 	),
 );

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6
+- Personal access codes (SCPT Link > People): one code for each person, with an optional end, to turn off, renew or remove without touching the others.
+- "Who may use the server" is a setting: who has the code of the server (as before), also who has a personal code (to move people over with nobody
+  cut off), or only who has a personal code. Nothing changes until it is chosen; the apps need no update.
+- Only a hash of each personal code is kept: the code is shown once. Codes are checked before the database is opened, and one turned off stops at once.
+
 ## 0.1.5
 - Messages wait here for who is away: sealed by the app, deleted as soon as the receiver has them, at most 30 days. Before, both had to be online at the same moment.
 - One question for a whole device: "is there anything new?", answered from tiny files without the database. Quiet chats no longer ask one by one.

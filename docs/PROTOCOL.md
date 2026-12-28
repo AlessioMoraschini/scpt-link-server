@@ -8,7 +8,8 @@ The server routes. It sees public keys, names people chose, sealed blobs and the
 cannot read a message: live chats are the apps' own Noise sessions carried through `pipe`, offline messages are sealed by
 the sender with a key only the two contacts have.
 
-When the operator sets an **access code**, every call but `GET /info` must send it in `X-Scpt-Code`; else `401 access_code`.
+When the operator asks for an **access code** (`code_required` in `GET /info`), every other call must send one in `X-Scpt-Code`; else `401 access_code`.
+It is the one code of the server or, when the operator keeps a list of people, a personal one: for the app there is no difference.
 
 ## Identity and signatures
 

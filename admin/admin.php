@@ -10,6 +10,7 @@ if (!defined('ABSPATH')) {
 add_action('admin_menu', function () {
 	add_menu_page('SCPT Link', 'SCPT Link', 'manage_options', 'scpt-link', 'scpt_link_page_dashboard', 'dashicons-share-alt2', 80);
 	add_submenu_page('scpt-link', 'SCPT Link dashboard', 'Dashboard', 'manage_options', 'scpt-link', 'scpt_link_page_dashboard');
+	add_submenu_page('scpt-link', 'SCPT Link people', 'People', 'manage_options', 'scpt-link-people', 'scpt_link_page_people');
 	add_submenu_page('scpt-link', 'SCPT Link settings', 'Settings', 'manage_options', 'scpt-link-settings', 'scpt_link_page_settings');
 });
 
@@ -79,11 +80,104 @@ add_action('admin_post_scpt_link_diary', function () {
 	exit;
 });
 
+/** Personal access codes: who may use the server, one by one */
+function scpt_link_page_people() {
+	if (!current_user_can('manage_options')) {
+		wp_die('Not allowed');
+	}
+	$cfg = scpt_link_config();
+	$people = $cfg->get('access_people');
+	$mode = $cfg->int('access_mode');
+	$now = time();
+	echo '<div class="wrap"><h1>SCPT Link people</h1>';
+	$fresh = get_transient('scpt_link_new_code_' . get_current_user_id());
+	if (is_array($fresh)) {
+		delete_transient('scpt_link_new_code_' . get_current_user_id());
+		echo '<div class="notice notice-success"><p>Code of <strong>' . esc_html($fresh[0]) . '</strong>: <code style="font-size:15px;user-select:all">' . esc_html($fresh[1]) . '</code></p>'
+			. '<p>Copy it now: it is not kept and cannot be shown again. They write it in ScreepT, Chat &gt; Settings &gt; Server, together with the address <code>' . esc_html(rest_url('scpt-link/v1')) . '</code>.</p></div>';
+	}
+	if ($mode === ScptLink\Access::SHARED) {
+		echo '<div class="notice notice-info"><p>Personal codes are <strong>not used yet</strong>: give them out first, then choose who may use the server here below.</p></div>';
+	} elseif ($mode === ScptLink\Access::PEOPLE && ScptLink\Access::active($people, $now) === 0) {
+		echo '<div class="notice notice-warning"><p><strong>Nobody can use the server:</strong> only personal codes are accepted and none is valid.</p></div>';
+	}
+	$form = function ($do, $key = '') {
+		$html = '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="display:inline"><input type="hidden" name="action" value="scpt_link_people">'
+			. '<input type="hidden" name="do" value="' . esc_attr($do) . '"><input type="hidden" name="key" value="' . esc_attr($key) . '">';
+		return $html . wp_nonce_field('scpt_link_people', '_wpnonce', true, false);
+	};
+	echo '<h2>Who may use the server</h2>' . $form('mode') . '<select name="mode">';
+	$modes = array(
+		ScptLink\Access::SHARED => $cfg->get('access_code') === '' ? 'Everybody (no code is set)' : 'Who has the code of the server',
+		ScptLink\Access::BOTH => 'Who has the code of the server or a personal one (to move people over)',
+		ScptLink\Access::PEOPLE => 'Only the people listed here',
+	);
+	foreach ($modes as $value => $label) {
+		echo '<option value="' . (int) $value . '"' . selected($value, $mode, false) . '>' . esc_html($label) . '</option>';
+	}
+	echo '</select> <button class="button">Save</button></form>';
+	echo '<h2>Add a person</h2>' . $form('add') . '<input name="name" type="text" class="regular-text" maxlength="60" required placeholder="Name or note, only for you" autocomplete="off"> '
+		. '<select name="days"><option value="0">No end</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option></select> <button class="button button-primary">Make a code</button></form>';
+	echo '<h2>People (' . count($people) . ')</h2>';
+	if (!$people) {
+		echo '<p>Nobody yet.</p></div>';
+		return;
+	}
+	echo '<table class="widefat striped" style="max-width:900px"><thead><tr><th>Name</th><th>Made on</th><th>Ends</th><th>State</th><th></th></tr></thead><tbody>';
+	$states = array('ok' => 'Valid', 'code_off' => 'Turned off', 'code_expired' => 'Expired');
+	foreach ($people as $key => $p) {
+		$state = ScptLink\Access::state($p, $now);
+		echo '<tr><td>' . esc_html($p['name']) . '</td><td>' . esc_html(gmdate('Y-m-d', $p['created'])) . '</td><td>' . ($p['expires'] ? esc_html(gmdate('Y-m-d', $p['expires'])) : 'never') . '</td><td>' . $states[$state] . '</td><td>'
+			. $form($p['off'] ? 'on' : 'off', $key) . '<button class="button">' . ($p['off'] ? 'Turn on' : 'Turn off') . '</button></form> '
+			. ($state === 'code_expired' ? $form('extend', $key) . '<button class="button">One more year</button></form> ' : '')
+			. $form('renew', $key) . '<button class="button" onclick="return confirm(\'The old code stops working. Make a new one?\')">New code</button></form> '
+			. $form('remove', $key) . '<button class="button button-link-delete" onclick="return confirm(\'Remove this person? Their code stops working.\')">Remove</button></form></td></tr>';
+	}
+	echo '</tbody></table><p class="description">A code turned off is refused at the next call, a few seconds. It says who may come in, not who they are: whoever has the code can use it, on more than one device too.</p></div>';
+}
+
+add_action('admin_post_scpt_link_people', function () {
+	if (!current_user_can('manage_options')) {
+		wp_die('Not allowed');
+	}
+	check_admin_referer('scpt_link_people');
+	$do = isset($_POST['do']) ? sanitize_key(wp_unslash($_POST['do'])) : '';
+	$key = isset($_POST['key']) ? sanitize_key(wp_unslash($_POST['key'])) : '';
+	$settings = scpt_link_settings();
+	$people = scpt_link_config()->get('access_people');
+	$name = isset($_POST['name']) ? trim(sanitize_text_field(wp_unslash($_POST['name']))) : '';
+	$code = '';
+	if ($do === 'mode' && isset($_POST['mode']) && in_array((int) $_POST['mode'], array(0, 1, 2), true)) {
+		$settings['access_mode'] = (int) $_POST['mode'];
+	} elseif ($do === 'add' && $name !== '') {
+		$name = function_exists('mb_substr') ? mb_substr($name, 0, 60) : substr($name, 0, 60);
+		$code = ScptLink\Access::add($people, $name, time(), isset($_POST['days']) ? max(0, min(3650, (int) $_POST['days'])) : 0);
+	} elseif (isset($people[$key])) {
+		$name = $people[$key]['name'];
+		if ($do === 'on' || $do === 'off') {
+			$people[$key]['off'] = $do === 'off' ? 1 : 0;
+		} elseif ($do === 'extend') {
+			$people[$key]['expires'] = time() + 365 * 86400;
+		} elseif ($do === 'renew') {
+			$code = ScptLink\Access::renew($people, $key);
+		} elseif ($do === 'remove') {
+			unset($people[$key]);
+		}
+	}
+	$settings['access_people'] = $people;
+	update_option('scpt_link_settings', $settings, false);
+	if ($code !== '') {
+		set_transient('scpt_link_new_code_' . get_current_user_id(), array($name, $code), 120);
+	}
+	wp_safe_redirect(admin_url('admin.php?page=scpt-link-people'));
+	exit;
+});
+
 /** The settings the page edits: key => [label, kind, min, max, help] (kind: text, int, mb, or choice with the options in place of min) */
 function scpt_link_setting_fields() {
 	return array(
 		'server_name' => array('Server name', 'text', 1, 60, 'Shown to the apps.'),
-		'access_code' => array('Access code', 'text', 0, 100, 'When set, the apps must send it: only people you gave it to can use the server. Leave empty for an open server.'),
+		'access_code' => array('Access code', 'text', 0, 100, 'When set, the apps must send it: only people you gave it to can use the server. Leave empty for an open server. To give each person their own code see SCPT Link > People.'),
 		'trust_proxy_header' => array('Address header', 'text', 0, 40, 'Only behind a proxy/CDN that adds the real address in a header (CF-Connecting-IP with Cloudflare, or X-Forwarded-For: its last address is used). Empty = use the connection address. Never set it if the site is reached directly: anybody could forge the header.'),
 		'max_users' => array('Maximum users', 'int', 10, 1000000, 'Registrations stop at this number.'),
 		'user_retention_days' => array('Forget inactive users after (days)', 'int', 1, 3650, 'Their user name, key and settings are deleted.'),
@@ -188,15 +282,16 @@ function scpt_link_policy_html() {
 	$stats = (int) $cfg->int('stats_retention_days');
 	$letters = (int) $cfg->int('mailbox_ttl_days_max');
 	$diary = $cfg->int('diary_keep');
+	$people = count($cfg->get('access_people')) > 0;
 	if (strpos(get_locale(), 'it') === 0) {
 		return '<h3>Server chat di ScreepT</h3>'
 			. '<p>Titolare del trattamento: ' . $name . ' (contatto: ' . $mail . '). Questo server &egrave; opzionale: chi usa ScreepT lo sceglie, chat per chat. Le chat lasciate su &laquo;solo diretto&raquo; non lo contattano.</p>'
-			. '<p><strong>Dati trattati per le chat che lo usano:</strong> identificativo della chiave pubblica; nome utente e nome visualizzato scelti dall&rsquo;utente; elenco degli identificativi dei contatti consentiti; inviti mandati per nome utente, cifrati per chi li riceve, fino al ritiro o per un giorno; orario dell&rsquo;ultimo accesso e numero di aggiornamenti; l&rsquo;indirizzo dell&rsquo;utente, <em>cifrato dall&rsquo;applicazione in modo che solo il contatto destinatario possa leggerlo</em> (dimenticato dopo circa ' . $minutes . ' minuti senza aggiornamenti); dati di chat cifrati da un estremo all&rsquo;altro, conservati al massimo ' . $pipe . ' minuti finch&eacute; l&rsquo;altra persona non li ritira; messaggi per chi &egrave; assente, sigillati dall&rsquo;applicazione, finch&eacute; il destinatario non li riceve e comunque al massimo ' . $letters . ' giorni. Contatori statistici orari senza identificativi (' . $stats . ' giorni). ' . ($diary === 0 ? '' : 'Solo quando il gestore lo accende per risolvere un problema, un diario tecnico degli esiti dei collegamenti, senza indirizzi, nomi, identificativi o contenuti, con codici che cambiano ogni giorno (conservazione: ' . ScptLink\Diary::keepText($diary, true) . ').') . ' Il server non pu&ograve; leggere messaggi n&eacute; indirizzi. Il fornitore di hosting pu&ograve; registrare l&rsquo;indirizzo di rete di ogni richiesta nei propri log di accesso.</p>'
+			. '<p><strong>Dati trattati per le chat che lo usano:</strong> identificativo della chiave pubblica; nome utente e nome visualizzato scelti dall&rsquo;utente; elenco degli identificativi dei contatti consentiti; inviti mandati per nome utente, cifrati per chi li riceve, fino al ritiro o per un giorno; orario dell&rsquo;ultimo accesso e numero di aggiornamenti; l&rsquo;indirizzo dell&rsquo;utente, <em>cifrato dall&rsquo;applicazione in modo che solo il contatto destinatario possa leggerlo</em> (dimenticato dopo circa ' . $minutes . ' minuti senza aggiornamenti); dati di chat cifrati da un estremo all&rsquo;altro, conservati al massimo ' . $pipe . ' minuti finch&eacute; l&rsquo;altra persona non li ritira; messaggi per chi &egrave; assente, sigillati dall&rsquo;applicazione, finch&eacute; il destinatario non li riceve e comunque al massimo ' . $letters . ' giorni. Contatori statistici orari senza identificativi (' . $stats . ' giorni). ' . ($people ? 'Per chi ha un codice di accesso personale: il nome o la nota scritti dal gestore e le date del codice, fino alla rimozione; il server non registra quale chiave usa quale codice. ' : '') . ($diary === 0 ? '' : 'Solo quando il gestore lo accende per risolvere un problema, un diario tecnico degli esiti dei collegamenti, senza indirizzi, nomi, identificativi o contenuti, con codici che cambiano ogni giorno (conservazione: ' . ScptLink\Diary::keepText($diary, true) . ').') . ' Il server non pu&ograve; leggere messaggi n&eacute; indirizzi. Il fornitore di hosting pu&ograve; registrare l&rsquo;indirizzo di rete di ogni richiesta nei propri log di accesso.</p>'
 			. '<p><strong>Finalit&agrave; e base giuridica:</strong> permettere ai contatti di trovarsi e raggiungersi (richiesta dell&rsquo;utente, art. 6.1.b GDPR) e gestire il servizio in sicurezza (legittimo interesse, art. 6.1.f). <strong>Conservazione:</strong> i record di chi non si collega da ' . $users . ' giorni sono cancellati. <strong>Diritti:</strong> l&rsquo;utente pu&ograve; cancellare il proprio record disattivando o cambiando il server in ScreepT, oppure scrivendo a ' . $mail . '; pu&ograve; chiedere accesso, rettifica, limitazione e opposizione, e proporre reclamo all&rsquo;autorit&agrave; di controllo (in Italia il Garante per la protezione dei dati personali).</p>';
 	}
 	return '<h3>ScreepT chat server</h3>'
 		. '<p>Controller: ' . $name . ' (contact: ' . $mail . '). This server is optional: people who use ScreepT choose it chat by chat. Chats left on "direct only" never contact it.</p>'
-		. '<p><strong>Data processed for chats that use it:</strong> the identifier of a public key; the user name and display name the person chose; the identifiers of the contacts they allow; invites sent by user name, encrypted for the receiver, until picked up or for one day; the time of the last visit and the number of updates; the person\'s address, <em>encrypted by the application so that only the intended contact can read it</em> (forgotten after about ' . $minutes . ' minutes without news); end-to-end encrypted chat data, kept at most ' . $pipe . ' minutes until the other person collects it; messages for who is away, sealed by the application, until the receiver has them and at most ' . $letters . ' days. Hourly statistical counters without identifiers (' . $stats . ' days). ' . ($diary === 0 ? '' : 'Only while the operator turns it on to solve a problem, a technical diary of how connections went, without addresses, names, identifiers or content, with codes that change every day (kept: ' . ScptLink\Diary::keepText($diary) . ').') . ' The server cannot read messages or addresses. The hosting provider may log the network address of each request in its own access logs.</p>'
+		. '<p><strong>Data processed for chats that use it:</strong> the identifier of a public key; the user name and display name the person chose; the identifiers of the contacts they allow; invites sent by user name, encrypted for the receiver, until picked up or for one day; the time of the last visit and the number of updates; the person\'s address, <em>encrypted by the application so that only the intended contact can read it</em> (forgotten after about ' . $minutes . ' minutes without news); end-to-end encrypted chat data, kept at most ' . $pipe . ' minutes until the other person collects it; messages for who is away, sealed by the application, until the receiver has them and at most ' . $letters . ' days. Hourly statistical counters without identifiers (' . $stats . ' days). ' . ($people ? 'For who has a personal access code: the name or note written by the operator and the dates of the code, until removed; the server does not record which key uses which code. ' : '') . ($diary === 0 ? '' : 'Only while the operator turns it on to solve a problem, a technical diary of how connections went, without addresses, names, identifiers or content, with codes that change every day (kept: ' . ScptLink\Diary::keepText($diary) . ').') . ' The server cannot read messages or addresses. The hosting provider may log the network address of each request in its own access logs.</p>'
 		. '<p><strong>Purpose and legal basis:</strong> letting contacts find and reach each other (the person\'s request, Art. 6(1)(b) GDPR) and running the service securely (legitimate interest, Art. 6(1)(f)). <strong>Retention:</strong> records of people who have not connected for ' . $users . ' days are deleted. <strong>Rights:</strong> a person can delete their record by turning the server off or changing it in ScreepT, or by writing to ' . $mail . '; they may ask for access, rectification, restriction and objection, and lodge a complaint with their data protection authority.</p>';
 }
 

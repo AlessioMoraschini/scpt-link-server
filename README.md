@@ -14,7 +14,7 @@ PHP 7.2+, OpenSSL extension, MySQL/MariaDB (WordPress) or SQLite/MySQL (standalo
 
 ## As a WordPress plugin
 Upload this folder (without `tests/` and `docs/` if you like) as `wp-content/plugins/scpt-link-server`, activate it, open
-**SCPT Link > Settings** (set an access code if the server should not be open) and put
+**SCPT Link > Settings** (set an access code if the server should not be open, or give each person their own in **SCPT Link > People**) and put
 `https://your-site/wp-json/scpt-link/v1` in the app. Tables are created on activation and removed when the plugin is deleted.
 
 ## Standalone

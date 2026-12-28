@@ -175,7 +175,9 @@ final class Diary {
 		$words = array(
 			'busy' => 'Too many chats at the same time (see Settings): the app tries again by itself',
 			'code_missing' => 'The app sends no access code: write it in its server settings',
-			'code_wrong' => 'The access code in the app is not the one of this server',
+			'code_wrong' => 'The access code in the app is not one of this server',
+			'code_off' => 'The personal access code was turned off by the operator',
+			'code_expired' => 'The personal access code has expired',
 			'rate_limited' => 'Too many requests in a minute: see "Requests per minute" in the settings',
 			'clock' => 'The clock of that device is wrong',
 			'username_taken' => 'The user name chosen belongs to somebody else',

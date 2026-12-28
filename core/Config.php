@@ -10,6 +10,10 @@ final class Config {
 	private static $defaults = array(
 		// when not empty, every call but /v1/info must send it in the X-Scpt-Code header
 		'access_code' => '',
+		// who may use the server (see Access): 0 = who has access_code, 1 = also who has a personal code, 2 = only who has a personal code
+		'access_mode' => 0,
+		// the personal codes: hash of the code => name, created, expires (0 = never), off
+		'access_people' => array(),
 		// header that carries the client address behind a proxy/CDN (e.g. X-Forwarded-For); empty = the connection address
 		'trust_proxy_header' => '',
 		'server_name' => 'SCPT Link Server',

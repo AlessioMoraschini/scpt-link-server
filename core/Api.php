@@ -12,7 +12,7 @@ namespace ScptLink;
 final class Api {
 
 	const PROTOCOL = 1;
-	const VERSION = '0.1.5';
+	const VERSION = '0.1.6';
 	/** Signed requests older/newer than this (milliseconds) are refused */
 	const CLOCK_SKEW_MS = 300000;
 	/** About how much one answer with letters holds */
@@ -104,13 +104,11 @@ final class Api {
 			if ($route === '/v1/info' && $method === 'GET') {
 				return $this->info($now);
 			}
-			if ($this->cfg->get('access_code') !== '') {
-				$sent = isset($headers['x-scpt-code']) ? (string) $headers['x-scpt-code'] : '';
-				if (!hash_equals($this->cfg->get('access_code'), $sent)) {
-					$this->store->bump('denied', 1, $now);
-					$this->result = $sent === '' ? 'code_missing' : 'code_wrong';
-					return $this->error(401, 'access_code', 'A valid access code is needed');
-				}
+			$access = Access::check($this->cfg, $headers, $now);
+			if ($access !== 'ok') {
+				$this->store->bump('denied', 1, $now);
+				$this->result = $access;
+				return $this->error(401, 'access_code', 'A valid access code is needed');
 			}
 			if (!$this->store->hit('ip:' . substr(hash('sha256', 'scpt-rate|' . gmdate('Ymd') . '|' . $ip), 0, 24), $now, $this->cfg->int('rate_ip'))) {
 				$this->store->bump('ratelimited', 1, $now);

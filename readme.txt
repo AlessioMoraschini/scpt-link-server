@@ -4,7 +4,7 @@ Tags: chat, relay, privacy, end-to-end
 Requires at least: 5.2
 Tested up to: 6.7
 Requires PHP: 7.2
-Stable tag: 0.1.5
+Stable tag: 0.1.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,6 +19,9 @@ Privacy: addresses are encrypted by the app for each contact; see PRIVACY.md in 
 Upload the folder to wp-content/plugins, activate, open SCPT Link > Settings, then put https://your-site/wp-json/scpt-link/v1 in ScreepT (Chat > Settings > Server). Use HTTPS.
 
 == Changelog ==
+= 0.1.6 =
+* Personal access codes: a list of people, each with their own code, to turn off or renew one by one. Off until you choose it.
+
 = 0.1.5 =
 * Messages wait here, sealed, for who is away, and are deleted as soon as they are received.
 * Far fewer calls and database statements; limits for each person and each contact.

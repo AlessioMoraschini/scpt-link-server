@@ -74,8 +74,7 @@ final class Front {
 			// their own address, for who opens a port or starts a relay and has to tell it to somebody; it is not kept
 			return array(200, self::info($this->cfg, $this->fast, $now) + array('seen' => (string) $ip));
 		}
-		$code = $this->cfg->get('access_code');
-		$known = $code === '' || hash_equals($code, isset($headers['x-scpt-code']) ? (string) $headers['x-scpt-code'] : '');
+		$known = Access::check($this->cfg, $headers, $now) === 'ok';
 		if (!$known && !$this->sampled($now)) {
 			return self::closed();
 		}
@@ -145,7 +144,7 @@ final class Front {
 			'proto' => Api::PROTOCOL,
 			'version' => Api::VERSION,
 			'time' => $now,
-			'code_required' => $cfg->get('access_code') !== '',
+			'code_required' => Access::required($cfg),
 			'signatures' => Crypto::haveOpenssl(),
 			'features' => array('directory', 'pipe', 'invites', 'contacts', 'letters', 'news'),
 			'limits' => array(

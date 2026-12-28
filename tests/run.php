@@ -478,7 +478,7 @@ foreach (array('marameo', 'Secret Name', $tok, '203.0.113', 'wrong-secret', 'som
 	check(strpos($dump, $private) === false, 'the diary does not hold ' . substr($private, 0, 12));
 }
 $page = \ScptLink\Dashboard::render($g->store, new Config(array('diary_until' => $g->now + 9)), $g->now, 7, '/x');
-check(strpos($page, 'The access code in the app is not the one of this server') !== false && strpos($page, '<textarea') !== false, 'the dashboard shows the diary');
+check(strpos($page, 'The access code in the app is not one of this server') !== false && strpos($page, '<textarea') !== false, 'the dashboard shows the diary');
 $before = $diary->code('thing', $g->now);
 same($before, $diary->code('thing', $g->now), 'the code is the same within a day');
 check($before !== $diary->code('thing', $g->now + 86400), 'and another one the day after');
@@ -704,6 +704,43 @@ rmdir($dir . '/slots');
 rmdir($dir . '/mail');
 rmdir($dir . '/pipes');
 rmdir($dir);
+
+// ---------------------------------------------------------------------------------------------- personal codes
+use ScptLink\Access;
+$people = array();
+$anna = Access::add($people, 'Anna', 1800000000);
+$bob = Access::add($people, 'Bob', 1800000000, 30);
+same(array(32, false, 2), array(strlen($anna), $anna === $bob, count($people)), 'each person has another code');
+check(strpos(json_encode($people), $anna) === false, 'the code itself is not kept');
+$try = function ($mode, $code, $shared = 'common', $at = 1800000000, $list = null) use (&$people) {
+	$conf = array('access_mode' => $mode, 'access_code' => $shared, 'access_people' => $list === null ? $people : $list);
+	$rig = new Rig($conf);
+	$rig->now = $at;
+	$sent = $code === null ? array() : array('x-scpt-code' => $code);
+	$api = $rig->call('GET', '/v1/pipe/' . str_repeat('7c', 32) . '/0', array(), array(), $sent)[0];
+	$door = (new Front(new Config($conf), ''))->answer('GET', '/v1/info', array(), $sent, $at);
+	$why = Access::check(new Config($conf), $sent, $at);
+	return array($api, $why, $door[1]['code_required']);
+};
+same(array(200, 'ok', false), $try(Access::SHARED, null, ''), 'no code set: open, as before');
+same(array(401, 'code_wrong', true), $try(Access::SHARED, $anna), 'personal codes do nothing until they are turned on');
+same(array(200, 'ok', true), $try(Access::BOTH, 'common'), 'moving over: the common code still works');
+same(array(200, 'ok', true), $try(Access::BOTH, $anna), 'moving over: a personal one too');
+same(array(401, 'code_missing', true), $try(Access::BOTH, null, ''), 'moving over without a common code: not open');
+same(array(401, 'code_missing', true), $try(Access::BOTH, '', ''), 'an empty code is no code');
+same(array(401, 'code_wrong', true), $try(Access::PEOPLE, 'common'), 'only people: the common code is refused');
+same(array(200, 'ok', true), $try(Access::PEOPLE, $anna), 'only people: a personal one is good');
+same(array(401, 'code_wrong', true), $try(Access::PEOPLE, Access::hash($anna)), 'the kept hash is not a code');
+same(array(401, 'code_missing', true), $try(Access::PEOPLE, null, '', 1800000000, array()), 'an empty list lets nobody in');
+same(array(200, 'ok', true), $try(Access::PEOPLE, $bob, '', 1800000000 + 30 * 86400 - 1), 'good until the last second');
+same(array(401, 'code_expired', true), $try(Access::PEOPLE, $bob, '', 1800000000 + 30 * 86400), 'then it has expired');
+$people[Access::hash($bob)]['off'] = 1;
+same(array(401, 'code_off', true), $try(Access::PEOPLE, $bob), 'turned off');
+same(array(200, 1), array($try(Access::PEOPLE, $anna)[0], Access::active($people, 1800000000)), 'the others go on');
+$anna2 = Access::renew($people, Access::hash($anna));
+same(array(401, 200, 2), array($try(Access::PEOPLE, $anna)[0], $try(Access::PEOPLE, $anna2)[0], count($people)), 'a new code replaces the old one');
+same('Anna', $people[Access::hash($anna2)]['name'], 'of the same person');
+same('', Access::renew($people, 'nobody'), 'nobody to renew');
 
 echo "\n{$GLOBALS['passed']} passed, {$GLOBALS['failed']} failed\n";
 exit($GLOBALS['failed'] === 0 ? 0 : 1);
