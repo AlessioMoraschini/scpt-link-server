@@ -173,6 +173,7 @@ final class Diary {
 	/** Plain words for the results, with what to do */
 	public static function explain($what, $result) {
 		$words = array(
+			'busy' => 'Too many chats at the same time (see Settings): the app tries again by itself',
 			'code_missing' => 'The app sends no access code: write it in its server settings',
 			'code_wrong' => 'The access code in the app is not the one of this server',
 			'rate_limited' => 'Too many requests in a minute: see "Requests per minute" in the settings',

@@ -4,7 +4,7 @@ Tags: chat, relay, privacy, end-to-end
 Requires at least: 5.2
 Tested up to: 6.7
 Requires PHP: 7.2
-Stable tag: 0.1.3
+Stable tag: 0.1.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,6 +19,10 @@ Privacy: addresses are encrypted by the app for each contact; see PRIVACY.md in 
 Upload the folder to wp-content/plugins, activate, open SCPT Link > Settings, then put https://your-site/wp-json/scpt-link/v1 in ScreepT (Chat > Settings > Server). Use HTTPS.
 
 == Changelog ==
+= 0.1.4 =
+* People who are away from each other find themselves again sooner, with far fewer requests.
+* The site comes first: calls without the access code are refused before the database, no request waits, and only a few at once may use it. Above that the apps are told that the server is busy.
+
 = 0.1.3 =
 * Invites by user name, encrypted for who receives them; user names keep their capital letters.
 

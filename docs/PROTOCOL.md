@@ -32,6 +32,9 @@ Announces "I am here" every ~60 s. Body: `key, handle, username, name, app, allo
 - signed text: `SCPT-LINK-PRESENCE-2`, handle, ts, username, name, app, SHA-256 hex of the `allow` string as sent, SHA-256 hex of the `sealed` string as sent.
 - `ts` must be greater than the previous update's (`409 stale`): old messages cannot be replayed.
 - Answer: `{ ok, handle, created, seen, time }`; `seen` = the address the server sees (useful to learn one's public address).
+- With `contacts: true` (feature `contacts`, since 0.1.4) the answer also holds `contacts`: `[{handle, online, last_seen, sealed?, called?}]` for the handles of
+  `allow` that list the caller too, and `every`: seconds until the next update is expected. The optional `calling` (handles of `allow`, comma separated) says which
+  of them the caller is looking for and cannot reach; they get it as `called` = seconds ago. It is replaced at every update and forgotten with `online_window`.
 - `invites` is added to the answer when some are waiting: `[{from, username, name, blob}]` (see invite). They come again until `invite/done`.
 - Errors: `400 bad_key|bad_handle|bad_username|bad_name|bad_app|bad_allow|bad_sealed|clock`, `403 bad_signature`, `409`, `429`, `503 full`.
 
@@ -63,8 +66,8 @@ a sequence number starting at 1, per side.
 - `POST /pipe/{token}/{side}` `{ seq, data }` (`data` base64, up to `pipe_chunk_max` characters). Retrying a seq is harmless
   (`dup: true`). `429 pipe_full` when a pipe has carried its quota.
 - `GET /pipe/{token}/{side}?after=N&wait=S` returns the **other** side's chunks with seq > N (up to 64) and deletes those <= N:
-  `{ chunks: [{seq, data}], peer, closed }`. `peer` = the other side polled in the last 40 s. `wait` (0..`pipe_wait_max`
-  seconds) holds the request until a chunk arrives. `closed` is true once the other side closed and everything was read.
+  `{ chunks: [{seq, data}], peer, closed, next }`. `peer` = the other side polled in the last 40 s. `wait` was the seconds to hold the request; since 0.1.4 no
+  request waits (`pipe_wait_max` is 0) and `next` is the shortest pause, in milliseconds, before asking again. `closed` is true once the other side closed and everything was read.
 - `POST /pipe/{token}/{side}/close` tells the other side the stream ended.
 - The same two apps meet with the same token until they succeed. A side that calls again after closing starts from nothing (its old
   chunks are deleted), and who arrives (`after=0`) when the other one has already left sees nobody (`peer: false`) and waits.
@@ -79,6 +82,12 @@ A **box** is 32 random-looking bytes (64 hex) derived by the receiver and the se
 Blobs are sealed by the apps; the server cannot tell what they are.
 
 ## Limits and privacy
-Per-address request limit (`429 rate_limited`; the counter is keyed by a daily-salted hash of the address, kept about an hour), presence 12/min and lookups 60/min per user. The sealed addresses of a user are
+`503 busy` (with `Retry-After`): too many requests at this moment, or no room for another chat (`requests_max`, `pipes_max`). It is not a failure of the
+chat: wait and ask again. `401 access_code`: stop calling until the person writes the code.
+
+`GET /info` also tells the caller's own address (`seen`); it is not kept. It may hold `fast`: a path on the same site that speaks the same protocol and weighs much less: `fast` + `?r=/v1/...`, with the other parameters after
+`&`. Never another host (the access code goes there). Go back to the first address when it does not answer in JSON.
+
+Per-address request limit (`429 rate_limited`; the counter is keyed by a daily-salted hash of the address, kept about an hour), presence 30/min and lookups 60/min per user. The sealed addresses of a user are
 forgotten `ip_ttl` seconds after its last update; inactive users are deleted after `user_retention_days`. Statistics are hourly
 counters with no identifiers.

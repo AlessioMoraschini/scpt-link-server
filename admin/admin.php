@@ -89,7 +89,8 @@ function scpt_link_setting_fields() {
 		'user_retention_days' => array('Forget inactive users after (days)', 'int', 1, 3650, 'Their user name, key and settings are deleted.'),
 		'ip_ttl' => array('Forget the sealed addresses after (seconds)', 'int', 60, 86400, 'Encrypted for each contact by the app; kept only while its owner keeps announcing it.'),
 		'online_window' => array('Online window (seconds)', 'int', 60, 3600, 'A user is "online" when the last update is younger than this (apps update every 60 s).'),
-		'pipe_wait_max' => array('Live chat wait (seconds)', 'int', 0, 25, 'How long a request waits for news. Each waiting person holds one PHP process: on a small shared host use 0-3 (more delay, more requests), on a good server up to 25.'),
+		'requests_max' => array('Requests at the same moment', 'int', 1, 100, 'The most PHP processes with a database connection the chat may use together. Above this the apps are told "busy" and try again by themselves; the rest is for your site. On a small shared host keep 3-6.'),
+		'pipes_max' => array('Chats through the server at the same time', 'int', 1, 1000, 'New ones wait when they are too many, those already open go on. Chats that connect directly do not count.'),
 		'mailbox_ttl_days_max' => array('Messages kept up to (days)', 'int', 1, 90, 'Sealed messages not picked up are deleted after this.'),
 		'mailbox_total_max' => array('Message storage limit (MB)', 'mb', 1, 4096, 'Total size of the waiting messages.'),
 		'rate_ip' => array('Requests per minute per address', 'int', 30, 100000, 'Above this the server answers "too many requests".'),
@@ -141,7 +142,10 @@ function scpt_link_page_settings() {
 	submit_button('Save settings');
 	echo '</form>';
 	echo '<h2>Hosting notes</h2><ul style="list-style:disc;margin-left:22px">'
-		. '<li>The server relays live chats by short waiting requests: it works on ordinary shared hosting but every waiting person uses a PHP process for a few seconds.</li>'
+		. '<li>No request ever waits on the server: the apps ask often (twice a second while people write, less when they do not) and most of those questions are answered without WordPress and without the database.</li>'
+		. '<li>' . (scpt_link_gate() === null || scpt_link_gate()['dir'] === '' ? '<strong>The protection of the site is off:</strong> <code>' . esc_html(scpt_link_dir()) . '</code> cannot be written or this host has no file locks. The server works, but without a limit of simultaneous requests: keep the access code on.' : 'The protection of the site is on: calls without the access code are refused before the database is opened, and at most ' . scpt_link_config()->int('requests_max') . ' requests at once go further.') . '</li>'
+		. '<li>' . (scpt_link_gate() === null || scpt_link_gate()['fast'] === '' ? 'The fast entry point cannot be used here: every call loads WordPress.' : 'The apps use the fast entry point: <code>' . esc_html(scpt_link_gate()['fast']) . '</code>. If a security plugin blocks PHP files in the plugins folder they go back to the REST API, which weighs more.') . '</li>'
+		. '<li>No plugin can stop a flood of requests big enough to fill the host: for that put a service such as Cloudflare in front of the site, or this server on another hosting (the address can be changed in the apps).</li>'
 		. '<li>If a security plugin or the host blocks the REST API for visitors, allow <code>/wp-json/scpt-link/v1/</code>.</li>'
 		. '<li>Use HTTPS. Message contents are always encrypted by the apps; HTTPS also hides who talks to the server.</li>'
 		. '<li>The server never stores a readable IP address: the apps send each contact their address encrypted for that contact only. Your web host\'s own access logs still contain the visitors\' addresses: see PRIVACY.md.</li></ul>';

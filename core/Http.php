@@ -52,8 +52,9 @@ final class Http {
 		header('Content-Type: application/json; charset=utf-8');
 		header('Cache-Control: no-store');
 		header('X-Content-Type-Options: nosniff');
-		if ($status === 429) {
-			header('Retry-After: 30');
+		header('Connection: close'); // on a simple Apache a connection kept open takes the place of a visitor
+		if ($status === 429 || $status === 503) {
+			header('Retry-After: ' . ($status === 503 ? Front::BUSY_RETRY : 30));
 		}
 		echo json_encode($body);
 	}

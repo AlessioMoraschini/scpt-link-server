@@ -22,7 +22,9 @@ final class Config {
 		'user_retention_days' => 90,
 		'stats_retention_days' => 120,
 		'pipe_ttl' => 900,
-		'pipe_wait_max' => 10,
+		// requests that may use the database at the same moment, and chats through the server at the same time: above, "busy" (see Front)
+		'requests_max' => 5,
+		'pipes_max' => 40,
 		'pipe_chunk_max' => 24576,
 		'pipe_chunks_max' => 6000,
 		'mailbox_blob_max' => 49152,
@@ -31,7 +33,7 @@ final class Config {
 		'mailbox_total_max' => 52428800,
 		// requests per minute: any call from one address, presence updates and lookups of one user
 		'rate_ip' => 600,
-		'rate_presence' => 12,
+		'rate_presence' => 30,
 		'rate_lookup' => 60,
 		// invites by user name: sent in a minute by one user, waiting for one user
 		'rate_invite' => 5,

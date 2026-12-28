@@ -12,7 +12,7 @@ namespace ScptLink;
 final class Api {
 
 	const PROTOCOL = 1;
-	const VERSION = '0.1.3';
+	const VERSION = '0.1.4';
 	/** Signed requests older/newer than this (milliseconds) are refused */
 	const CLOCK_SKEW_MS = 300000;
 
@@ -21,18 +21,23 @@ final class Api {
 	/** @var Config */
 	private $cfg;
 	private $clock;
-	private $sleeper;
+	private $bell;
 	private $autoCleanup = true;
 	/** For the diary: who calls (a handle or a token) and a detail in words of ours */
 	private $who = '';
 	private $detail = '';
 	private $result = 'ok';
 
-	public function __construct(Store $store, Config $cfg, $clock = null, $sleeper = null) {
+	public function __construct(Store $store, Config $cfg, $clock = null) {
 		$this->store = $store;
 		$this->cfg = $cfg;
 		$this->clock = $clock;
-		$this->sleeper = $sleeper;
+		$this->bell = new Bell('');
+	}
+
+	/** Where to say that something new waits in a pipe, so that polls without news need no database */
+	public function setBell(Bell $bell) {
+		$this->bell = $bell;
 	}
 
 	/** Tests drive the maintenance by hand */
@@ -42,14 +47,6 @@ final class Api {
 
 	public function now() {
 		return $this->clock === null ? time() : (int) call_user_func($this->clock);
-	}
-
-	private function sleepMillis($ms) {
-		if ($this->sleeper !== null) {
-			call_user_func($this->sleeper, $ms);
-		} else {
-			usleep($ms * 1000);
-		}
 	}
 
 	/** Answers a call and, while the diary is on, writes how it went; the diary never stops an answer */
@@ -94,6 +91,7 @@ final class Api {
 		$ip = filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '0.0.0.0';
 		if ($this->autoCleanup && mt_rand(1, 200) === 1) {
 			$this->store->cleanup($now);
+			$this->bell->cleanup($now, $this->cfg->int('pipe_ttl'));
 		}
 		try {
 			if ($route === '/v1/info' && $method === 'GET') {
@@ -162,27 +160,13 @@ final class Api {
 	/** Housekeeping, called by the adapters now and then (cron) */
 	public function maintenance() {
 		$this->store->cleanup($this->now());
+		$this->bell->cleanup($this->now(), $this->cfg->int('pipe_ttl'));
 	}
 
 	// ---------------------------------------------------------------------------------------------- info
 
 	private function info($now) {
-		return array(200, array(
-			'name' => $this->cfg->get('server_name'),
-			'proto' => self::PROTOCOL,
-			'version' => self::VERSION,
-			'time' => $now,
-			'code_required' => $this->cfg->get('access_code') !== '',
-			'signatures' => Crypto::haveOpenssl(),
-			'features' => array('directory', 'pipe', 'mailbox', 'invites'),
-			'limits' => array(
-				'pipe_chunk_max' => $this->cfg->int('pipe_chunk_max'),
-				'pipe_wait_max' => $this->cfg->int('pipe_wait_max'),
-				'mailbox_blob_max' => $this->cfg->int('mailbox_blob_max'),
-				'mailbox_ttl_days_max' => $this->cfg->int('mailbox_ttl_days_max'),
-				'online_window' => $this->cfg->int('online_window'),
-			),
-		));
+		return array(200, Front::info($this->cfg, '', $now));
 	}
 
 	// ------------------------------------------------------------------------------------------- directory
@@ -234,6 +218,12 @@ final class Api {
 			}
 			$sealed[$pair[0]] = $pair[1];
 		}
+		// calling = the contacts the app is looking for and cannot reach
+		$callingText = isset($b['calling']) && is_string($b['calling']) ? $b['calling'] : '';
+		$calling = $callingText === '' ? array() : array_values(array_unique(explode(',', $callingText)));
+		if (array_diff($calling, $list)) {
+			return $this->error(400, 'bad_calling', 'calling holds handles of the allow list');
+		}
 		if (abs($now * 1000 - $ts) > self::CLOCK_SKEW_MS) {
 			$this->detail = 'off by about ' . (int) round(abs($now * 1000 - $ts) / 60000) . ' minutes';
 			return $this->error(400, 'clock', 'The time of the request is too far from the server time', array('time' => $now));
@@ -271,8 +261,17 @@ final class Api {
 		if ($result === 'created') {
 			$this->store->bump('new_users', 1, $now);
 		}
-		$this->store->peak('online_max', $this->store->onlineCount($now), $now);
+		$online = $this->store->onlineCount($now);
+		if ($result === 'created' || mt_rand(1, 10) === 1) {
+			$this->store->peak('online_max', $online, $now); // a sample is enough, and it is a write less for everybody
+		}
 		$out = array('ok' => true, 'handle' => $handle, 'created' => $result === 'created', 'seen' => $ip, 'time' => $now);
+		if (!empty($b['contacts'])) {
+			// everything the app would ask with one lookup for each contact, and how often to come back: less often when there is a crowd
+			$this->store->setCalls($handle, $calling, $now);
+			$out['contacts'] = $this->store->contactsOf($handle, $list, $now);
+			$out['every'] = $online <= 200 ? 30 : 60;
+		}
 		foreach ($this->store->invitesFor($handle, $now) as $i) {
 			$out['invites'][] = array('from' => $i['owner'], 'username' => (string) $i['username'], 'name' => $i['name'], 'blob' => $i['box']);
 		}
@@ -414,6 +413,9 @@ final class Api {
 		if (strlen($data) > $this->cfg->int('pipe_chunk_max')) {
 			return $this->error(413, 'too_large', 'The chunk is too large');
 		}
+		if ($this->noRoom($token, $now)) {
+			return $this->busy();
+		}
 		if ($this->store->pipeEnter($token, $side, $now)) {
 			$this->store->bump('pipe_new', 1, $now);
 		}
@@ -422,6 +424,7 @@ final class Api {
 			return $this->error(429, 'pipe_full', 'This pipe carried too much; open a new one');
 		}
 		$inserted = $this->store->pipePut($token, $side, $seq, $data, $now);
+		$this->bell->ring($token, $side, $seq);
 		if ($inserted) {
 			$this->store->bump('pipe_chunks', 1, $now);
 			$this->store->bump('pipe_bytes', (int) (strlen($data) * 3 / 4) - substr_count(substr($data, -2), '='), $now);
@@ -431,31 +434,25 @@ final class Api {
 
 	private function pipePoll($token, $side, array $query, $now) {
 		$after = $this->intOf(isset($query['after']) ? $query['after'] : 0);
-		$wait = $this->intOf(isset($query['wait']) ? $query['wait'] : 0);
-		if ($after === null || $after < 0 || $wait === null || $wait < 0) {
-			return $this->error(400, 'bad_request', 'after and wait are integers from 0');
+		if ($after === null || $after < 0) {
+			return $this->error(400, 'bad_request', 'after is an integer from 0');
 		}
-		$wait = min($wait, $this->cfg->int('pipe_wait_max'));
+		if ($this->noRoom($token, $now)) {
+			return $this->busy();
+		}
 		$other = 1 - $side;
 		if ($this->store->pipeEnter($token, $side, $now)) {
 			$this->store->bump('pipe_new', 1, $now);
 		}
+		$this->bell->entered($token, $side, $now);
+		$this->bell->crowd($this->store->pipesActive($now));
 		$this->store->pipeAck($token, $other, $after);
-		$deadline = $now + $wait;
-		while (true) {
-			$rows = $this->store->pipeChunks($token, $other, $after, 64);
-			$state = $this->store->pipeState($token);
-			$left = $state !== null && (int) $state['closed' . $other] === 1;
-			$gone = $left && $after === 0; // it left before we read anything: an earlier attempt, so wait for the next one
-			if ($gone) {
-				$rows = array();
-			}
-			$closed = $left && !$gone && !$rows;
-			if ($rows || $closed || $this->now() >= $deadline) {
-				break;
-			}
-			$this->sleepMillis(200);
-			$this->store->pipeTouch($token, $side, $this->now());
+		$state = $this->store->pipeState($token);
+		$rows = $this->store->pipeChunks($token, $other, $after, 64);
+		$left = $state !== null && (int) $state['closed' . $other] === 1;
+		$gone = $left && $after === 0; // it left before we read anything: an earlier attempt, so wait for the next one
+		if ($gone) {
+			$rows = array();
 		}
 		$chunks = array();
 		foreach ($rows as $r) {
@@ -464,14 +461,27 @@ final class Api {
 		$seenOther = $state === null ? 0 : (int) $state['seen' . $other];
 		return array(200, array(
 			'chunks' => $chunks,
-			'peer' => !$gone && $seenOther >= $this->now() - 40,
-			'closed' => $closed,
+			'peer' => !$gone && $seenOther >= $now - Bell::PEER_GONE,
+			'closed' => $left && !$gone && !$rows,
+			'next' => $this->bell->pace(),
 		));
+	}
+
+	/** A chat that begins when there are already too many: those that are there go on */
+	private function noRoom($token, $now) {
+		return $this->store->pipeState($token) === null && $this->store->pipesActive($now) >= $this->cfg->int('pipes_max');
+	}
+
+	private function busy() {
+		$answer = Front::busy();
+		$this->result = 'busy';
+		return $answer;
 	}
 
 	private function pipeClose($token, $side, $now) {
 		$this->store->pipeTouch($token, $side, $now);
 		$this->store->pipeClose($token, $side, $now);
+		$this->bell->close($token, $side);
 		return array(200, array('ok' => true));
 	}
 

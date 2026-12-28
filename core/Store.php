@@ -106,6 +106,7 @@ final class Store {
 	public function deleteUser($handle) {
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE owner = ?", array($handle));
 		$this->db->exec("DELETE FROM {$this->t['invites']} WHERE owner = ? OR for_handle = ?", array($handle, $handle));
+		$this->db->exec("DELETE FROM {$this->t['calls']} WHERE owner = ? OR for_handle = ?", array($handle, $handle));
 		return $this->db->exec("DELETE FROM {$this->t['users']} WHERE handle = ?", array($handle)) > 0;
 	}
 
@@ -126,6 +127,45 @@ final class Store {
 	public function sealedFor($owner, $for, $now) {
 		$rows = $this->db->all("SELECT box FROM {$this->t['sealed']} WHERE owner = ? AND for_handle = ? AND expires >= ?", array($owner, $for, $now));
 		return $rows ? $rows[0]['box'] : null;
+	}
+
+	/** Replaces the contacts {@code $owner} is looking for and cannot reach: they learn it with their next presence update */
+	public function setCalls($owner, array $handles, $now) {
+		$this->db->exec("DELETE FROM {$this->t['calls']} WHERE owner = ?", array($owner));
+		foreach ($handles as $for) {
+			$this->db->insertIgnore($this->t['calls'], array('owner' => $owner, 'for_handle' => $for, 'at' => $now));
+		}
+	}
+
+	/**
+	 * What {@code $me} may know of these people, in three queries however many they are. Who does not list {@code $me} is left out, as
+	 * if it did not exist.
+	 */
+	public function contactsOf($me, array $handles, $now) {
+		$out = array();
+		if (!$handles) {
+			return $out;
+		}
+		$in = implode(', ', array_fill(0, count($handles), '?'));
+		foreach ($this->db->all("SELECT handle, allow_list, last_seen FROM {$this->t['users']} WHERE handle IN ($in)", $handles) as $u) {
+			if (in_array($me, explode(',', $u['allow_list']), true)) {
+				$out[$u['handle']] = array('handle' => $u['handle'], 'online' => (int) $u['last_seen'] >= $now - $this->cfg->int('online_window'),
+					'last_seen' => (int) $u['last_seen']);
+			}
+		}
+		$args = array_merge($handles, array($me, $now));
+		foreach ($this->db->all("SELECT owner, box FROM {$this->t['sealed']} WHERE owner IN ($in) AND for_handle = ? AND expires >= ?", $args) as $r) {
+			if (isset($out[$r['owner']])) {
+				$out[$r['owner']]['sealed'] = $r['box'];
+			}
+		}
+		$args = array_merge($handles, array($me, $now - $this->cfg->int('online_window')));
+		foreach ($this->db->all("SELECT owner, at FROM {$this->t['calls']} WHERE owner IN ($in) AND for_handle = ? AND at >= ?", $args) as $r) {
+			if (isset($out[$r['owner']])) {
+				$out[$r['owner']]['called'] = max(0, $now - (int) $r['at']);
+			}
+		}
+		return array_values($out);
 	}
 
 	/**
@@ -252,8 +292,10 @@ final class Store {
 		$this->db->exec("UPDATE {$this->t['pipe_state']} SET closed$side = 1, last_activity = ? WHERE token = ?", array($now, $token));
 	}
 
+	/** Chats where both sides are there: an invite that waits, or somebody who waits alone, takes no room */
 	public function pipesActive($now) {
-		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['pipe_state']} WHERE last_activity >= ?", array($now - 60));
+		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['pipe_state']} WHERE seen0 >= ? AND seen1 >= ? AND closed0 = 0 AND closed1 = 0",
+			array($now - 60, $now - 60));
 		return (int) $rows[0]['c'];
 	}
 
@@ -301,6 +343,7 @@ final class Store {
 		$this->db->exec("DELETE FROM {$this->t['rate']} WHERE mn < ?", array(intdiv($now, 60) - 60));
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE expires < ?", array($now));
 		$this->db->exec("DELETE FROM {$this->t['invites']} WHERE expires < ?", array($now));
+		$this->db->exec("DELETE FROM {$this->t['calls']} WHERE at < ?", array($now - $this->cfg->int('online_window')));
 		$this->db->exec("DELETE FROM {$this->t['users']} WHERE last_seen < ?", array($now - $this->cfg->int('user_retention_days') * 86400));
 		$this->db->exec("DELETE FROM {$this->t['stats']} WHERE hr < ?", array($now - $this->cfg->int('stats_retention_days') * 86400));
 		$this->diary()->cleanup($now);

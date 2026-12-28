@@ -12,6 +12,7 @@
 | Sealed invites by user name, with the handles of who sends and who receives | **no** for the invite: encrypted for the receiver; the handles are pseudonymous | until picked up or expired (at most 1 day) |
 | Sealed offline messages (mailbox) | **no**: sealed by the apps | until picked up or expired (at most 30 days) |
 | Rate-limit counters | a daily-salted hash of the address, never the address | about 1 hour |
+| Small files that spare the database (`uploads/scpt-link`) | only a number and a time for each live chat; their names are hashes | until `pipe_ttl` (15 min) after the last use |
 | Statistics (dashboard) | counters per hour, no identifiers | `stats_retention_days` (120) |
 | Connection diary (off by default) | results of the calls and of the meetings, with a code per device or meeting made with a random secret that is deleted the day after; no address, name, handle, token or content | `diary_keep` (2 days; from never to always), at most `diary_max_mb` (500 MB) |
 

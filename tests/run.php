@@ -39,7 +39,6 @@ final class Rig {
 	public $now = 1800000000;
 	public $api;
 	public $store;
-	public $sleeps = 0;
 	public $db;
 	public $prefix;
 
@@ -74,9 +73,6 @@ final class Rig {
 		$self = $this;
 		$this->api = new Api($this->store, $cfg, function () use ($self) {
 			return $self->now;
-		}, function ($ms) use ($self) {
-			$self->sleeps++;
-			$self->now += 1; // the fake clock moves while the server "waits"
 		});
 		$this->api->setAutoCleanup(false);
 	}
@@ -270,13 +266,10 @@ list($s, $o) = $r->call('POST', "/v1/pipe/$token/0", array('seq' => 5, 'data' =>
 same('bad_data', $o['error'], 'data must be base64');
 list($s, $o) = $r->call('POST', "/v1/pipe/$token/0", array('seq' => 5, 'data' => str_repeat('A', 30000)));
 same(413, $s, 'chunk too large');
-// long poll: nothing arrives, the server waits, the fake clock moves
+// apps before 0.1.4 ask to wait: nobody waits, a request that does holds a PHP process of the site
 $token2 = str_repeat('cd', 32);
-$r->sleeps = 0;
 list($s, $o) = $r->call('GET', "/v1/pipe/$token2/0", array(), array('after' => 0, 'wait' => 3));
-same(array(), $o['chunks'], 'long poll ends empty');
-check($r->sleeps >= 1, 'long poll waited');
-check($r->sleeps <= 4, 'long poll does not wait past its time');
+same(array(array(), 500), array($o['chunks'], $o['next']), 'an empty answer at once, and when to come back');
 // a failed attempt does not spoil the next one with the same token
 $token3 = str_repeat('c', 64);
 $r->call('POST', "/v1/pipe/$token3/0", array('seq' => 1, 'data' => base64_encode('old')));
@@ -548,6 +541,122 @@ $n->now += 3601;
 $n->store->cleanup($n->now);
 $rows = $n->db->all('SELECT COUNT(*) AS c FROM ' . $n->prefix . 'invites');
 same(0, (int) $rows[0]['c'], 'expired invites are deleted');
+
+// ================================================================================================ contacts in one answer, calls
+
+$c = new Rig();
+$ann = new Person();
+$ben = new Person();
+$eve = new Person();
+$tell = function (Person $who, array $allow, array $calling = array(), $sealed = '') use ($c) {
+	$c->now++;
+	$ts = $c->now * 1000;
+	$list = implode(',', array_map(function ($p) { return $p->handle; }, $allow));
+	$msg = implode("\n", array('SCPT-LINK-PRESENCE-2', $who->handle, $ts, '', '', 'x', hash('sha256', $list), hash('sha256', $sealed)));
+	return $c->call('POST', '/v1/presence', array('key' => $who->b64, 'handle' => $who->handle, 'app' => 'x', 'allow' => $list, 'sealed' => $sealed, 'ts' => $ts,
+		'sig' => $who->sign($msg), 'contacts' => true, 'calling' => implode(',', array_map(function ($p) { return $p->handle; }, $calling))));
+};
+same(array(), $tell($ann, array($ben))[1]['contacts'], 'who is not there is not told');
+$box = base64_encode(str_repeat('s', 40));
+$tell($ben, array($ann), array($ann), $ann->handle . ':' . $box);
+$c->now += 5;
+list($s, $o) = $tell($ann, array($ben, $eve));
+same(array(array('handle' => $ben->handle, 'online' => true, 'last_seen' => $c->now - 6, 'sealed' => $box, 'called' => 6)), $o['contacts'], 'online, address and call in one answer');
+same(30, $o['every'], 'how often to come back');
+$tell($eve, array($ann, $ben));
+same(1, count($tell($ann, array($ben))[1]['contacts']), 'only who is asked for');
+same(array(), $tell($eve, array($ben))[1]['contacts'], 'who does not list me tells me nothing');
+same(400, $tell($ann, array($ben), array($eve))[0], 'only listed contacts can be called');
+$tell($ben, array($ann));
+same(false, isset($tell($ann, array($ben))[1]['contacts'][0]['called']), 'a call ends when it is not repeated');
+same(false, isset($ann->presence($c, array('ts' => ($c->now + 1) * 1000))[1]['contacts']), 'older apps get the old answer');
+$c->now += 200;
+same(false, $tell($ann, array($ben))[1]['contacts'][0]['online'], 'offline after a while');
+
+// ================================================================================================ the door: before WordPress and the database
+
+final class NoDb implements \ScptLink\Db {
+	public function driver() { throw new Exception('database used'); }
+	public function exec($sql, array $args = array()) { throw new Exception('database used'); }
+	public function all($sql, array $args = array()) { throw new Exception('database used'); }
+	public function insertIgnore($table, array $row) { throw new Exception('database used'); }
+	public function lastInsertId() { throw new Exception('database used'); }
+}
+use ScptLink\Front;
+$dir = sys_get_temp_dir() . '/scpt-front-' . getmypid();
+same($dir, Front::prepare($dir), 'the folder is made');
+$f = new Rig(array('access_code' => 'secret', 'requests_max' => 2, 'pipes_max' => 2));
+$cfg = new Config(array('access_code' => 'secret', 'requests_max' => 2, 'pipes_max' => 2));
+$f->api->setBell(new \ScptLink\Bell($dir));
+$ok = array('x-scpt-code' => 'secret');
+/** Like the entry points: the door first (its place is given back at the end), then the Api; says who answered */
+$ask = function ($method, $route, array $body = array(), array $query = array(), array $headers = null) use ($f, $cfg, $dir, $ok) {
+	$headers = $headers === null ? $ok : $headers;
+	$front = new Front($cfg, $dir);
+	$answer = $front->answer($method, $route, $query, $headers, $f->now);
+	return $answer === null ? array_merge($f->call($method, $route, $body, $query, $headers), array('api')) : array_merge($answer, array('door'));
+};
+$pipe = '/v1/pipe/' . str_repeat('5a', 32);
+same(array(200, true, 'door'), array($ask('GET', '/v1/info', array(), array(), array())[0], $ask('GET', '/v1/info')[1]['code_required'], $ask('GET', '/v1/info')[2]), 'info needs no database');
+same('api', $ask('GET', "$pipe/0", array(), array('after' => '0'), array())[2], 'a refused call now and then goes to the statistics');
+same(array(401, 'access_code', 'door'), array_values(array_replace($x = $ask('GET', "$pipe/0", array(), array('after' => '0'), array('x-scpt-code' => 'no')), array(1 => $x[1]['error']))), 'the others end at the door');
+same(null, $f->store->pipeState(str_repeat('5a', 32)), 'and do nothing');
+same('api', $ask('GET', "$pipe/0", array(), array('after' => '0'))[2], 'the first poll enters');
+$o = $ask('GET', "$pipe/0", array(), array('after' => '0'));
+same(array('door', array(), false), array($o[2], $o[1]['chunks'], $o[1]['peer']), 'the next ones need no database');
+$ask('GET', "$pipe/1", array(), array('after' => '0'));
+same(true, $ask('GET', "$pipe/0", array(), array('after' => '0'))[1]['peer'], 'the other side is seen from the door too');
+$ask('POST', "$pipe/1", array('seq' => 1, 'data' => 'QUJD'));
+$o = $ask('GET', "$pipe/0", array(), array('after' => '0'));
+same(array('api', 'QUJD'), array($o[2], $o[1]['chunks'][0]['data']), 'news goes through at once');
+same('door', $ask('GET', "$pipe/0", array(), array('after' => '1'))[2], 'read: quiet again');
+$f->now += 13;
+same('api', $ask('GET', "$pipe/0", array(), array('after' => '1'))[2], 'now and then the database is told that the pipe lives');
+$f->now += 45;
+$ask('GET', "$pipe/0", array(), array('after' => '1'));
+same(false, $ask('GET', "$pipe/0", array(), array('after' => '1'))[1]['peer'], 'who stops asking is gone');
+$ask('POST', "$pipe/1/close");
+same(true, $ask('GET', "$pipe/0", array(), array('after' => '1'))[1]['closed'], 'a close is seen');
+$o = $ask('GET', "$pipe/0", array(), array('after' => '0'));
+same(array(false, false), array($o[1]['closed'], $o[1]['peer']), 'who begins again waits for the next attempt');
+$ask('GET', "$pipe/1", array(), array('after' => '0'));
+$ask('POST', "$pipe/1", array('seq' => 1, 'data' => 'REVG'));
+same('REVG', $ask('GET', "$pipe/0", array(), array('after' => '0'))[1]['chunks'][0]['data'], 'and gets it');
+// places
+$places = array(new Front($cfg, $dir), new Front($cfg, $dir));
+same(array(null, null), array($places[0]->answer('POST', '/v1/presence', array(), $ok, $f->now), $places[1]->answer('POST', '/v1/presence', array(), $ok, $f->now)), 'two may enter');
+same(array(503, 'busy'), array($ask('POST', '/v1/presence')[0], $ask('POST', '/v1/presence')[1]['error']), 'the third is told busy');
+same(200, $ask('GET', "$pipe/0", array(), array('after' => '1'))[0], 'quiet polls need no place');
+same($dir, Front::prepare($dir), 'a place that is taken is not a folder that does not work');
+unset($places[0]);
+same('api', $ask('POST', '/v1/presence')[2], 'a place is given back at the end');
+$places = array();
+same(200, $ask('GET', '/v1/pipe/' . str_repeat('5b', 32) . '/0', array(), array('after' => '0'))[0], 'second chat');
+same(200, $ask('GET', '/v1/pipe/' . str_repeat('5d', 32) . '/0', array(), array('after' => '0'))[0], 'who waits alone takes no room');
+same(200, $ask('GET', '/v1/pipe/' . str_repeat('5b', 32) . '/1', array(), array('after' => '0'))[0], 'the second chat is complete');
+$ask('GET', "$pipe/1", array(), array('after' => '0'));
+$f->now += 13;
+$ask('GET', "$pipe/0", array(), array('after' => '1'));
+$o = $ask('GET', '/v1/pipe/' . str_repeat('5c', 32) . '/0', array(), array('after' => '0'));
+same(array(503, 'busy'), array($o[0], $o[1]['error']), 'no room for a third chat');
+$f->now += 13;
+same(200, $ask('GET', "$pipe/0", array(), array('after' => '1'))[0], 'who is in goes on');
+$ask('POST', "$pipe/0/close");
+same(200, $ask('GET', '/v1/pipe/' . str_repeat('5c', 32) . '/0', array(), array('after' => '0'))[0], 'a chat that ends leaves its room at once');
+$bell = new \ScptLink\Bell($dir);
+$bell->crowd(40);
+same(960, $bell->pace(), 'slower with a crowd');
+$f->now += 2000;
+$f->api->maintenance();
+same(array(), glob($dir . '/pipes/*'), 'old files are deleted');
+$nowhere = new Front($cfg, '');
+same(array(null, 'busy'), array($nowhere->answer('POST', '/v1/presence', array(), $ok, $f->now), Front::busy()[1]['error']), 'without a folder it still works');
+foreach (array_merge(glob($dir . '/slots/*'), array_filter(glob($dir . '/{,.}*', GLOB_BRACE), 'is_file')) as $x) {
+	unlink($x);
+}
+rmdir($dir . '/slots');
+rmdir($dir . '/pipes');
+rmdir($dir);
 
 echo "\n{$GLOBALS['passed']} passed, {$GLOBALS['failed']} failed\n";
 exit($GLOBALS['failed'] === 0 ? 0 : 1);

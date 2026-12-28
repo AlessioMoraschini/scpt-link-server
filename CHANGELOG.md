@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.4
+- One presence update now tells everything about the contacts of the person (online, sealed address, who is looking for them): before it took one call for
+  each contact, again and again. Only people who list each other learn anything, as before.
+- "I am looking for you": an app that lost a contact says it, so the other one drops a line that only looks alive and comes back at once.
+- The site comes first. No request waits on the server any more: each one held a PHP process of the site.
+- Calls without the right access code are refused before the database is opened and, with the fast entry point, before WordPress is loaded. Refusals
+  are only sampled in the statistics and in the diary (one every 10 seconds).
+- Polls without news, almost all of them, are answered from a tiny file: no WordPress, no database.
+- At most 5 requests at once go further (setting "Requests at the same moment") and at most 40 chats pass through the server ("Chats through the
+  server at the same time"): above that the apps are told that it is busy and try again by themselves. Open chats go on.
+- `live.php`, a fast entry point that loads only the database part of WordPress. The apps find it by themselves; the address to give them stays the same.
+- The server tells the apps how often to come back: every 30 seconds, every minute with more than 200 people online.
+
 ## 0.1.3
 - Invites by user name: an invite is encrypted by the app for the person who has that name and waits here (a day at most) until their app picks
   it up. The server cannot read it. Both need a user name; 5 a minute for each sender, 20 waiting for each receiver.
