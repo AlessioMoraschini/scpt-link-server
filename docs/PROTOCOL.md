@@ -53,6 +53,8 @@ a sequence number starting at 1, per side.
   `{ chunks: [{seq, data}], peer, closed }`. `peer` = the other side polled in the last 40 s. `wait` (0..`pipe_wait_max`
   seconds) holds the request until a chunk arrives. `closed` is true once the other side closed and everything was read.
 - `POST /pipe/{token}/{side}/close` tells the other side the stream ended.
+- The same two apps meet with the same token until they succeed. A side that calls again after closing starts from nothing (its old
+  chunks are deleted), and who arrives (`after=0`) when the other one has already left sees nobody (`peer: false`) and waits.
 Pipes expire 15 minutes after their last use.
 
 ## Messages for offline contacts: mailbox

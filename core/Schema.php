@@ -13,7 +13,7 @@ final class Schema {
 	/** Names of the tables with the prefix applied */
 	public static function names($prefix) {
 		$names = array();
-		foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'sealed', 'rate', 'stats') as $n) {
+		foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'sealed', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $n) {
 			$names[$n] = $prefix . $n;
 		}
 		return $names;
@@ -90,6 +90,35 @@ final class Schema {
 			metric VARCHAR(24) NOT NULL,
 			val BIGINT NOT NULL DEFAULT 0,
 			PRIMARY KEY (hr, metric)
+		)$tail";
+		$s[] = "CREATE TABLE IF NOT EXISTS {$t['diary']} (
+			k VARCHAR(32) NOT NULL PRIMARY KEY,
+			first BIGINT NOT NULL,
+			last BIGINT NOT NULL,
+			who VARCHAR(8) NOT NULL DEFAULT '',
+			what VARCHAR(16) NOT NULL,
+			result VARCHAR(32) NOT NULL,
+			detail VARCHAR(80) NOT NULL DEFAULT '',
+			n INT NOT NULL DEFAULT 1
+		)$tail";
+		$s[] = "CREATE TABLE IF NOT EXISTS {$t['diary_meet']} (
+			id $id,
+			who VARCHAR(8) NOT NULL,
+			started BIGINT NOT NULL,
+			last BIGINT NOT NULL,
+			came0 BIGINT NOT NULL DEFAULT 0,
+			came1 BIGINT NOT NULL DEFAULT 0,
+			sent0 INT NOT NULL DEFAULT 0,
+			sent1 INT NOT NULL DEFAULT 0,
+			bytes BIGINT NOT NULL DEFAULT 0,
+			closed INT NOT NULL DEFAULT -1
+		)$tail";
+		$s[] = "CREATE INDEX IF NOT EXISTS {$t['diary']}_last ON {$t['diary']} (last)";
+		$s[] = "CREATE INDEX IF NOT EXISTS {$t['diary_meet']}_last ON {$t['diary_meet']} (last)";
+		$s[] = "CREATE INDEX IF NOT EXISTS {$t['diary_meet']}_who ON {$t['diary_meet']} (who, last)";
+		$s[] = "CREATE TABLE IF NOT EXISTS {$t['diary_salt']} (
+			dy BIGINT NOT NULL PRIMARY KEY,
+			secret VARCHAR(32) NOT NULL
 		)$tail";
 		if (!$sqlite) {
 			// MySQL has no CREATE INDEX IF NOT EXISTS: the indexes are created and an existing one is not an error

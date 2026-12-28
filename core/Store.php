@@ -27,6 +27,10 @@ final class Store {
 
 	// ----------------------------------------------------------------------------------------------- users
 
+	public function diary() {
+		return new Diary($this->db, $this->t, $this->cfg);
+	}
+
 	public function user($handle) {
 		$rows = $this->db->all("SELECT * FROM {$this->t['users']} WHERE handle = ?", array($handle));
 		return $rows ? $rows[0] : null;
@@ -174,8 +178,33 @@ final class Store {
 		return $isNew;
 	}
 
+	/**
+	 * Like pipeTouch, for a request that comes from the client: a side that had closed starts again from nothing. The two sides
+	 * always meet with the same token until they succeed, so what a failed attempt left must not stop the next one.
+	 */
+	public function pipeEnter($token, $side, $now) {
+		$isNew = $this->pipeTouch($token, $side, $now);
+		$state = $this->pipeState($token);
+		if ($state !== null && (int) $state['closed' . $side] === 1) {
+			$this->pipeClear($token, $side);
+			$this->db->exec("UPDATE {$this->t['pipe_state']} SET closed$side = 0 WHERE token = ?", array($token));
+		}
+		return $isNew;
+	}
+
+	private function pipeClear($token, $side) {
+		$this->db->exec("DELETE FROM {$this->t['pipes']} WHERE token = ? AND side = ?", array($token, $side));
+	}
+
 	/** false when that chunk was already there (a retry) */
 	public function pipePut($token, $side, $seq, $data, $now) {
+		if ($seq === 1) {
+			// another first chunk: this side begins again without having closed (the app was killed, the network went away)
+			$first = $this->db->all("SELECT data FROM {$this->t['pipes']} WHERE token = ? AND side = ? AND seq = 1", array($token, $side));
+			if (!$first || $first[0]['data'] !== $data) {
+				$this->pipeClear($token, $side);
+			}
+		}
 		$inserted = $this->db->insertIgnore($this->t['pipes'], array('token' => $token, 'side' => $side, 'seq' => $seq, 'data' => $data, 'created' => $now));
 		if ($inserted) {
 			$this->db->exec("UPDATE {$this->t['pipe_state']} SET chunks = chunks + 1, bytes = bytes + ? WHERE token = ?", array(strlen($data), $token));
@@ -246,5 +275,6 @@ final class Store {
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE expires < ?", array($now));
 		$this->db->exec("DELETE FROM {$this->t['users']} WHERE last_seen < ?", array($now - $this->cfg->int('user_retention_days') * 86400));
 		$this->db->exec("DELETE FROM {$this->t['stats']} WHERE hr < ?", array($now - $this->cfg->int('stats_retention_days') * 86400));
+		$this->diary()->cleanup($now);
 	}
 }

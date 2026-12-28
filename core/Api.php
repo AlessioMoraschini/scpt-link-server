@@ -12,7 +12,7 @@ namespace ScptLink;
 final class Api {
 
 	const PROTOCOL = 1;
-	const VERSION = '0.1.0';
+	const VERSION = '0.1.2';
 	/** Signed requests older/newer than this (milliseconds) are refused */
 	const CLOCK_SKEW_MS = 300000;
 
@@ -23,6 +23,10 @@ final class Api {
 	private $clock;
 	private $sleeper;
 	private $autoCleanup = true;
+	/** For the diary: who calls (a handle or a token) and a detail in words of ours */
+	private $who = '';
+	private $detail = '';
+	private $result = 'ok';
 
 	public function __construct(Store $store, Config $cfg, $clock = null, $sleeper = null) {
 		$this->store = $store;
@@ -48,6 +52,32 @@ final class Api {
 		}
 	}
 
+	/** Answers a call and, while the diary is on, writes how it went; the diary never stops an answer */
+	public function handle($method, $route, array $query, array $body, array $headers, $ip) {
+		$this->who = '';
+		$this->detail = '';
+		$this->result = 'ok';
+		$answer = $this->answer($method, $route, $query, $body, $headers, $ip);
+		try {
+			$now = $this->now();
+			$diary = $this->store->diary();
+			if ($diary->isOn($now)) {
+				$what = preg_match('#^/?v1/(info|presence|lookup|forget|pipe|mailbox)(/|$)#', $route, $m) ? $m[1] : 'other';
+				if ($answer[0] >= 400) {
+					$diary->line($this->who, $what, $this->result === 'ok' ? $answer[1]['error'] : $this->result, $this->detail, $now);
+				} elseif ($what === 'presence' || $what === 'lookup') {
+					$diary->line($this->who, $what, $this->result, $this->detail, $now);
+				} elseif ($what === 'pipe' && preg_match('#/([0-9a-f]{64})/([01])(/close)?/?$#', $route, $m)) {
+					$bytes = strtoupper($method) === 'POST' && isset($body['data']) && empty($answer[1]['dup']) ? (int) (strlen($body['data']) * 3 / 4) : 0;
+					$diary->meeting($m[1], (int) $m[2], $bytes, isset($m[3]), $now);
+				}
+			}
+		} catch (\Throwable $e) {
+			// the diary is a help for the operator, nothing more
+		}
+		return $answer;
+	}
+
 	/**
 	 * @param string $method  GET or POST
 	 * @param string $route   path after the base, e.g. /v1/presence
@@ -57,7 +87,7 @@ final class Api {
 	 * @param string $ip      address of the caller (the adapter decides how far to trust proxy headers)
 	 * @return array [int status, array body]
 	 */
-	public function handle($method, $route, array $query, array $body, array $headers, $ip) {
+	private function answer($method, $route, array $query, array $body, array $headers, $ip) {
 		$method = strtoupper($method);
 		$route = '/' . trim($route, '/');
 		$now = $this->now();
@@ -73,6 +103,7 @@ final class Api {
 				$sent = isset($headers['x-scpt-code']) ? (string) $headers['x-scpt-code'] : '';
 				if (!hash_equals($this->cfg->get('access_code'), $sent)) {
 					$this->store->bump('denied', 1, $now);
+					$this->result = $sent === '' ? 'code_missing' : 'code_wrong';
 					return $this->error(401, 'access_code', 'A valid access code is needed');
 				}
 			}
@@ -93,6 +124,7 @@ final class Api {
 			if (preg_match('#^/v1/pipe/([0-9a-f]{64})/([01])(/close)?$#', $route, $m)) {
 				$token = $m[1];
 				$side = (int) $m[2];
+				$this->who = $token;
 				if (isset($m[3]) && $m[3] !== '') {
 					return $method === 'POST' ? $this->pipeClose($token, $side, $now) : $this->error(405, 'method', 'Use POST');
 				}
@@ -117,7 +149,9 @@ final class Api {
 				return $this->error(405, 'method', 'Wrong method for this call');
 			}
 			return $this->error(404, 'not_found', 'Unknown call');
-		} catch (\Exception $e) {
+		} catch (\Throwable $e) {
+			// never the message: it may quote what was sent
+			$this->detail = basename(str_replace('\\', '/', get_class($e))) . ' ' . $e->getCode() . ' at ' . basename($e->getFile()) . ':' . $e->getLine();
 			return $this->error(500, 'server_error', 'The server could not complete the request');
 		}
 	}
@@ -159,6 +193,7 @@ final class Api {
 		if (!isset($b['handle']) || $b['handle'] !== $handle) {
 			return $this->error(400, 'bad_handle', 'The handle must be derived from the key');
 		}
+		$this->who = $handle;
 		$ts = $this->intOf(isset($b['ts']) ? $b['ts'] : null);
 		$username = isset($b['username']) && is_string($b['username']) ? $b['username'] : '';
 		$name = isset($b['name']) && is_string($b['name']) ? $b['name'] : '';
@@ -186,6 +221,7 @@ final class Api {
 				return $this->error(400, 'bad_allow', 'The allow list holds 32-digit hex handles');
 			}
 		}
+		$this->detail = 'chats that use the server: ' . count($list) . ($username === '' ? '' : ', with a user name');
 		// sealed = "handle:blob,handle:blob": the address of the sender for each contact, encrypted by the app for that contact only
 		$sealed = array();
 		foreach ($sealedText === '' ? array() : explode(',', $sealedText) as $entry) {
@@ -196,6 +232,7 @@ final class Api {
 			$sealed[$pair[0]] = $pair[1];
 		}
 		if (abs($now * 1000 - $ts) > self::CLOCK_SKEW_MS) {
+			$this->detail = 'off by about ' . (int) round(abs($now * 1000 - $ts) / 60000) . ' minutes';
 			return $this->error(400, 'clock', 'The time of the request is too far from the server time', array('time' => $now));
 		}
 		if (!$this->store->hit('pres:' . $handle, $now, $this->cfg->int('rate_presence'))) {
@@ -243,8 +280,10 @@ final class Api {
 			return $this->error(400, 'bad_request', 'req, who and ts are needed');
 		}
 		if (abs($now * 1000 - $ts) > self::CLOCK_SKEW_MS) {
+			$this->detail = 'off by about ' . (int) round(abs($now * 1000 - $ts) / 60000) . ' minutes';
 			return $this->error(400, 'clock', 'The time of the request is too far from the server time', array('time' => $now));
 		}
+		$this->who = $req;
 		if (!$this->store->hit('look:' . $req, $now, $this->cfg->int('rate_lookup'))) {
 			$this->store->bump('ratelimited', 1, $now);
 			return $this->error(429, 'rate_limited', 'Lookups are limited');
@@ -259,11 +298,14 @@ final class Api {
 		$this->store->bump('lookup', 1, $now);
 		$target = preg_match('/^[0-9a-f]{32}$/', $who) ? $this->store->user($who) : $this->store->userByName($who);
 		if ($target === null) {
+			$this->result = 'unknown';
 			return array(200, array('found' => false));
 		}
 		// only people the target lists (and the target itself) learn whether it is online: being on the server is a choice made per chat
 		$allowed = $target['handle'] === $req || in_array($req, $target['allow_list'] === '' ? array() : explode(',', $target['allow_list']), true);
 		$online = $allowed && (int) $target['last_seen'] >= $now - $this->cfg->int('online_window');
+		$this->result = !$allowed ? 'not_listed' : ($online ? 'online' : 'offline');
+		$this->detail = 'looks for ' . $this->diaryCode($target['handle'], $now);
 		$out = array(
 			'found' => true,
 			'handle' => $target['handle'],
@@ -278,6 +320,15 @@ final class Api {
 			$out['sealed'] = $sealed;
 		}
 		return array(200, $out);
+	}
+
+	private function diaryCode($handle, $now) {
+		try {
+			$diary = $this->store->diary();
+			return $diary->isOn($now) ? $diary->code($handle, $now) : '';
+		} catch (\Throwable $e) {
+			return '';
+		}
 	}
 
 	private function forget(array $b, $now) {
@@ -308,7 +359,7 @@ final class Api {
 		if (strlen($data) > $this->cfg->int('pipe_chunk_max')) {
 			return $this->error(413, 'too_large', 'The chunk is too large');
 		}
-		if ($this->store->pipeTouch($token, $side, $now)) {
+		if ($this->store->pipeEnter($token, $side, $now)) {
 			$this->store->bump('pipe_new', 1, $now);
 		}
 		$state = $this->store->pipeState($token);
@@ -331,7 +382,7 @@ final class Api {
 		}
 		$wait = min($wait, $this->cfg->int('pipe_wait_max'));
 		$other = 1 - $side;
-		if ($this->store->pipeTouch($token, $side, $now)) {
+		if ($this->store->pipeEnter($token, $side, $now)) {
 			$this->store->bump('pipe_new', 1, $now);
 		}
 		$this->store->pipeAck($token, $other, $after);
@@ -339,7 +390,12 @@ final class Api {
 		while (true) {
 			$rows = $this->store->pipeChunks($token, $other, $after, 64);
 			$state = $this->store->pipeState($token);
-			$closed = $state !== null && (int) $state['closed' . $other] === 1 && !$rows;
+			$left = $state !== null && (int) $state['closed' . $other] === 1;
+			$gone = $left && $after === 0; // it left before we read anything: an earlier attempt, so wait for the next one
+			if ($gone) {
+				$rows = array();
+			}
+			$closed = $left && !$gone && !$rows;
 			if ($rows || $closed || $this->now() >= $deadline) {
 				break;
 			}
@@ -353,7 +409,7 @@ final class Api {
 		$seenOther = $state === null ? 0 : (int) $state['seen' . $other];
 		return array(200, array(
 			'chunks' => $chunks,
-			'peer' => $seenOther >= $this->now() - 40,
+			'peer' => !$gone && $seenOther >= $this->now() - 40,
 			'closed' => $closed,
 		));
 	}

@@ -4,7 +4,7 @@ Tags: chat, relay, privacy, end-to-end
 Requires at least: 5.2
 Tested up to: 6.7
 Requires PHP: 7.2
-Stable tag: 0.1.0
+Stable tag: 0.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,5 +19,12 @@ Privacy: addresses are encrypted by the app for each contact; see PRIVACY.md in 
 Upload the folder to wp-content/plugins, activate, open SCPT Link > Settings, then put https://your-site/wp-json/scpt-link/v1 in ScreepT (Chat > Settings > Server). Use HTTPS.
 
 == Changelog ==
+= 0.1.2 =
+* Connection diary: why two apps do not reach each other, without personal data. Off by default, kept for the time you choose, at most 500 MB.
+* The dashboard updates itself.
+
+= 0.1.1 =
+* Two contacts whose first attempt failed can meet again.
+
 = 0.1.0 =
 First version (not released yet).

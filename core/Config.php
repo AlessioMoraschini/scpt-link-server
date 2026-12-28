@@ -33,6 +33,14 @@ final class Config {
 		'rate_ip' => 600,
 		'rate_presence' => 12,
 		'rate_lookup' => 60,
+		// the connection diary (see Diary) is written until this moment (Unix time); 0 = off
+		'diary_until' => 0,
+		// seconds a line of the diary is kept: 0 = never written, -1 = always
+		'diary_keep' => 172800,
+		// above this size (at most 500) the oldest lines make room for the new ones
+		'diary_max_mb' => 500,
+		// seconds between two updates of the dashboard while it is on screen; 0 = only when the page is loaded
+		'dashboard_refresh' => 2,
 	);
 
 	private $values;

@@ -40,6 +40,8 @@ final class Rig {
 	public $api;
 	public $store;
 	public $sleeps = 0;
+	public $db;
+	public $prefix;
 
 	public function __construct(array $config = array()) {
 		static $counter = 0;
@@ -62,6 +64,8 @@ final class Rig {
 		} else {
 			$db = PdoDb::sqlite(':memory:');
 		}
+		$this->db = $db;
+		$this->prefix = 't' . $counter . '_';
 		$cfg = new Config($config);
 		$this->store = new Store($db, 't' . $counter . '_', $cfg);
 		if (!getenv('SCPT_TEST_WPDB')) {
@@ -269,6 +273,22 @@ list($s, $o) = $r->call('GET', "/v1/pipe/$token2/0", array(), array('after' => 0
 same(array(), $o['chunks'], 'long poll ends empty');
 check($r->sleeps >= 1, 'long poll waited');
 check($r->sleeps <= 4, 'long poll does not wait past its time');
+// a failed attempt does not spoil the next one with the same token
+$token3 = str_repeat('c', 64);
+$r->call('POST', "/v1/pipe/$token3/0", array('seq' => 1, 'data' => base64_encode('old')));
+$r->call('POST', "/v1/pipe/$token3/0/close");
+list($s, $o) = $r->call('GET', "/v1/pipe/$token3/1", array(), array('after' => 0));
+same(array(false, false, 0), array($o['closed'], $o['peer'], count($o['chunks'])), 'who left before we came is not there');
+$r->call('POST', "/v1/pipe/$token3/0", array('seq' => 1, 'data' => base64_encode('new')));
+list($s, $o) = $r->call('GET', "/v1/pipe/$token3/1", array(), array('after' => 0));
+same(array(false, true, base64_encode('new')), array($o['closed'], $o['peer'], $o['chunks'][0]['data']), 'coming back opens the pipe again');
+$r->call('POST', "/v1/pipe/$token3/0", array('seq' => 2, 'data' => base64_encode('new 2')));
+$r->call('POST', "/v1/pipe/$token3/0", array('seq' => 1, 'data' => base64_encode('newer')));
+list($s, $o) = $r->call('GET', "/v1/pipe/$token3/1", array(), array('after' => 0));
+same(array(1, base64_encode('newer')), array(count($o['chunks']), $o['chunks'][0]['data']), 'a new beginning without a close replaces the old chunks');
+list($s, $o) = $r->call('POST', "/v1/pipe/$token3/0", array('seq' => 1, 'data' => base64_encode('newer')));
+same(true, $o['dup'], 'the same first chunk is only a retry');
+
 // pipe quota
 $small = new Rig(array('pipe_chunks_max' => 2));
 $small->call('POST', "/v1/pipe/$token/0", array('seq' => 1, 'data' => 'QQ=='));
@@ -394,6 +414,89 @@ $empty = new Rig();
 check(strpos(\ScptLink\Dashboard::render($empty->store, $cfgD, $empty->now, 7, '/x'), 'No data in this period') !== false, 'dashboard with no data');
 same('1.2 KB', \ScptLink\Dashboard::bytes(1234), 'bytes format');
 same('2001:db8::*', \ScptLink\Dashboard::maskIp('2001:db8:1:2::5'), 'ipv6 mask');
+
+// ============================================================================================== diary
+$tok = str_repeat('d', 64);
+$off = new Rig();
+$off->call('GET', "/v1/pipe/$tok/0", array(), array('after' => 0));
+$off->call('GET', '/v1/nothing');
+same(0, count($off->store->diary()->meetings($off->now)) + count($off->store->diary()->lines($off->now)), 'the diary is off by default');
+
+$g = new Rig(array('diary_until' => 1800000000 + 86400, 'access_code' => 'sesame'));
+$h1 = array('x-scpt-code' => 'sesame');
+$g->call('GET', "/v1/pipe/$tok/0");
+$g->call('GET', "/v1/pipe/$tok/0", array(), array(), array('x-scpt-code' => 'wrong-secret'));
+$g->call('GET', "/v1/pipe/$tok/0", array(), array(), array('x-scpt-code' => 'wrong-secret'));
+$g->call('GET', '/v1/nothing', array(), array(), $h1);
+$g->call('POST', '/v1/lookup', array('req' => str_repeat('a', 32), 'who' => 'somebody', 'ts' => ($g->now - 3600) * 1000, 'sig' => 'x'), array(), $h1);
+$diary = $g->store->diary();
+$found = array();
+foreach ($diary->lines($g->now) as $l) {
+	$found[$l['result']] = $l;
+}
+same(array(1, 2), array((int) $found['code_missing']['n'], (int) $found['code_wrong']['n']), 'a missing and a wrong code are told apart and counted');
+check(isset($found['not_found']), 'unknown calls are written');
+same('off by about 60 minutes', $found['clock']['detail'], 'a wrong clock says by how much');
+same(0, count($diary->meetings($g->now)), 'refused calls are not meetings');
+
+$verdict = function () use ($g, $diary) {
+	$all = $diary->meetings($g->now);
+	return \ScptLink\Diary::verdict($all[0], $g->now);
+};
+$g->call('GET', "/v1/pipe/$tok/0", array(), array('after' => 0), $h1);
+same('Waiting: only the calling side is here', $verdict(), 'one side waits');
+$g->call('POST', "/v1/pipe/$tok/0/close", array(), array(), $h1);
+same('Only the calling side came: the other one never arrived', $verdict(), 'nobody else came');
+$g->now += 30;
+$g->call('GET', "/v1/pipe/$tok/1", array(), array('after' => 0), $h1);
+$g->call('POST', "/v1/pipe/$tok/0", array('seq' => 1, 'data' => 'QUJD'), array(), $h1);
+same('Both here, checking the keys', $verdict(), 'both came');
+$g->call('POST', "/v1/pipe/$tok/1/close", array(), array(), $h1);
+$g->call('POST', "/v1/pipe/$tok/0/close", array(), array(), $h1);
+same('The answering side did not recognise the caller, or stopped', $verdict(), 'not recognised');
+same(2, count($diary->meetings($g->now)), 'one line for each meeting');
+for ($i = 1; $i <= 3; $i++) {
+	$g->call('POST', "/v1/pipe/$tok/0", array('seq' => $i, 'data' => 'QUJD'), array(), $h1);
+	$g->call('POST', "/v1/pipe/$tok/1", array('seq' => $i, 'data' => 'QUJD'), array(), $h1);
+}
+same('Connected', $verdict(), 'connected');
+$p1 = new Person();
+$p1->presence($g, array('username' => 'marameo', 'name' => 'Secret Name', 'headers' => $h1));
+$dump = json_encode(array($diary->lines($g->now), $diary->meetings($g->now)));
+foreach (array('marameo', 'Secret Name', $tok, '203.0.113', 'wrong-secret', 'somebody', str_repeat('a', 32)) as $private) {
+	check(strpos($dump, $private) === false, 'the diary does not hold ' . substr($private, 0, 12));
+}
+$page = \ScptLink\Dashboard::render($g->store, new Config(array('diary_until' => $g->now + 9)), $g->now, 7, '/x');
+check(strpos($page, 'The access code in the app is not the one of this server') !== false && strpos($page, '<textarea') !== false, 'the dashboard shows the diary');
+$before = $diary->code('thing', $g->now);
+same($before, $diary->code('thing', $g->now), 'the code is the same within a day');
+check($before !== $diary->code('thing', $g->now + 86400), 'and another one the day after');
+$with = function (array $c) use ($g) {
+	return new \ScptLink\Diary($g->db, \ScptLink\Schema::names($g->prefix), new Config($c + array('diary_until' => 4000000000)));
+};
+$count = function () use ($g) {
+	return count($g->store->diary()->meetings($g->now)) + count($g->store->diary()->lines($g->now));
+};
+$all = $count();
+same(false, $with(array('diary_keep' => 0))->isOn($g->now), 'kept never = not written');
+$with(array('diary_keep' => -1))->cleanup($g->now + 86400 * 4000);
+same($all, $count(), 'kept always = never deleted by age');
+$many = $with(array());
+for ($i = 0; $i < 60; $i++) {
+	$many->line('', 'pipe', 'e' . $i, '', $g->now + $i + 1);
+}
+$many->trimTo(20, 1);
+$left = $many->lines($g->now + 100);
+check(count($left) > 0 && count($left) <= 20 && $left[0]['result'] === 'e59', 'above the size limit the oldest lines go and the newest stay');
+$many->line('', 'pipe', 'after', '', $g->now + 90);
+same('after', $many->lines($g->now + 100)[0]['result'], 'and new ones are still written');
+same(array('1 hour', '24 hours', '2 days', 'fino a cancellazione manuale'), array(\ScptLink\Diary::keepText(3600), \ScptLink\Diary::keepText(86400),
+	\ScptLink\Diary::keepText(172800), \ScptLink\Diary::keepText(-1, true)), 'the time in words');
+$g->store->cleanup($g->now + 172900 + 100);
+same(0, $count(), 'the diary is deleted after two days');
+$live = \ScptLink\Dashboard::live('<i>x</i>', '/a?b=1&c=</script>', 2, 'n1');
+check(strpos($live, 'every=2') !== false && strpos($live, 'nonce="n1"') !== false && substr_count($live, '</script>') === 1, 'the live dashboard has its script');
+same('<i>x</i>', \ScptLink\Dashboard::live('<i>x</i>', '/a', 0), 'and none when it is off');
 
 echo "\n{$GLOBALS['passed']} passed, {$GLOBALS['failed']} failed\n";
 exit($GLOBALS['failed'] === 0 ? 0 : 1);

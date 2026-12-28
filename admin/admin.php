@@ -23,11 +23,63 @@ function scpt_link_page_dashboard() {
 		echo '<div class="notice notice-error"><p>The PHP OpenSSL extension is missing: signatures cannot be checked and nobody can register. Ask your host to enable it.</p></div>';
 	}
 	echo '<p>Address for ScreepT (Chat &gt; Settings &gt; Server): <code>' . esc_html(rest_url('scpt-link/v1')) . '</code></p>';
-	echo ScptLink\Dashboard::render(scpt_link_store(), scpt_link_config(), time(), $days, admin_url('admin.php?page=scpt-link'), false);
+	scpt_link_diary_controls();
+	$part = add_query_arg(array('action' => 'scpt_link_dashboard', 'days' => $days, '_ajax_nonce' => wp_create_nonce('scpt_link_dashboard')), admin_url('admin-ajax.php'));
+	echo ScptLink\Dashboard::live(scpt_link_dashboard_html($days), $part, scpt_link_config()->int('dashboard_refresh'));
 	echo '</div>';
 }
 
-/** The settings the page edits: key => [label, kind, min, max, help] (kind: text, int, mb) */
+function scpt_link_dashboard_html($days) {
+	return ScptLink\Dashboard::render(scpt_link_store(), scpt_link_config(), time(), $days, admin_url('admin.php?page=scpt-link'), false);
+}
+
+/** The dashboard alone, for the page that keeps itself up to date */
+add_action('wp_ajax_scpt_link_dashboard', function () {
+	if (!current_user_can('manage_options')) {
+		wp_die('Not allowed', '', array('response' => 403));
+	}
+	check_ajax_referer('scpt_link_dashboard');
+	nocache_headers();
+	header('Content-Type: text/html; charset=utf-8');
+	echo scpt_link_dashboard_html(isset($_GET['days']) ? (int) $_GET['days'] : 7);
+	exit;
+});
+
+/** Turns the connection diary on for a while, off, or empties it */
+function scpt_link_diary_controls() {
+	$until = scpt_link_config()->int('diary_until');
+	$on = $until > time();
+	if (scpt_link_config()->int('diary_keep') === 0) {
+		echo '<p><strong>Connection diary:</strong> never kept (see Settings), so nothing is written.</p>';
+		return;
+	}
+	echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin:10px 0"><input type="hidden" name="action" value="scpt_link_diary">';
+	wp_nonce_field('scpt_link_diary');
+	echo '<strong>Connection diary:</strong> ' . ($on ? ($until >= SCPT_LINK_NO_END ? 'on until you turn it off ' : 'on until ' . esc_html(gmdate('M j H:i', $until)) . ' UTC ') : 'off ');
+	foreach ($on ? array('off' => 'Turn off') : array('day' => 'Turn on for 24 hours', 'week' => 'Turn on for 7 days', 'always' => 'Turn on until I turn it off') as $value => $label) {
+		echo '<button class="button" name="diary" value="' . $value . '">' . $label . '</button> ';
+	}
+	echo '<button class="button" name="diary" value="clear">Delete its lines</button> <a href="#diary">See it</a></form>';
+}
+
+add_action('admin_post_scpt_link_diary', function () {
+	if (!current_user_can('manage_options')) {
+		wp_die('Not allowed');
+	}
+	check_admin_referer('scpt_link_diary');
+	$do = isset($_POST['diary']) ? sanitize_key(wp_unslash($_POST['diary'])) : '';
+	if ($do === 'clear') {
+		scpt_link_store()->diary()->clear();
+	} elseif (in_array($do, array('day', 'week', 'always', 'off'), true)) {
+		$settings = scpt_link_settings();
+		$settings['diary_until'] = $do === 'off' ? 0 : ($do === 'always' ? SCPT_LINK_NO_END : time() + ($do === 'day' ? 1 : 7) * 86400);
+		update_option('scpt_link_settings', $settings, false);
+	}
+	wp_safe_redirect(admin_url('admin.php?page=scpt-link'));
+	exit;
+});
+
+/** The settings the page edits: key => [label, kind, min, max, help] (kind: text, int, mb, or choice with the options in place of min) */
 function scpt_link_setting_fields() {
 	return array(
 		'server_name' => array('Server name', 'text', 1, 60, 'Shown to the apps.'),
@@ -42,6 +94,11 @@ function scpt_link_setting_fields() {
 		'mailbox_total_max' => array('Message storage limit (MB)', 'mb', 1, 4096, 'Total size of the waiting messages.'),
 		'rate_ip' => array('Requests per minute per address', 'int', 30, 100000, 'Above this the server answers "too many requests".'),
 		'stats_retention_days' => array('Keep statistics (days)', 'int', 7, 3650, 'Hourly counters, no personal data.'),
+		'diary_keep' => array('Keep the connection diary', 'choice', array(0 => 'Never (nothing is written)', 3600 => '1 hour', 21600 => '6 hours', 86400 => '24 hours', 172800 => '2 days', 604800 => '7 days',
+			2592000 => '30 days', 7776000 => '90 days', -1 => 'Always'), 0, 'Errors and outcomes of the connections, without personal data. Older lines are deleted. It is turned on from the dashboard.'),
+		'diary_max_mb' => array('Connection diary size limit (MB)', 'int', 1, 500, 'Above this (estimated) size the oldest lines make room for the new ones, also with "Always".'),
+		'dashboard_refresh' => array('Update the dashboard every', 'choice', array(0 => 'Never (only when I load the page)', 1 => '1 second', 2 => '2 seconds', 5 => '5 seconds', 10 => '10 seconds', 30 => '30 seconds', 60 => '1 minute'), 0,
+			'Only while the page is in sight. Every update is a request to this site: on a small shared host prefer 5 seconds or more.'),
 	);
 }
 
@@ -65,6 +122,14 @@ function scpt_link_page_settings() {
 			$value = (int) round($value / 1048576);
 		}
 		echo '<tr><th scope="row"><label for="scpt_' . esc_attr($key) . '">' . esc_html($f[0]) . '</label></th><td>';
+		if ($f[1] === 'choice') {
+			echo '<select id="scpt_' . esc_attr($key) . '" name="' . esc_attr($key) . '">';
+			foreach ($f[2] as $option => $label) {
+				echo '<option value="' . (int) $option . '"' . selected((int) $option, (int) $value, false) . '>' . esc_html($label) . '</option>';
+			}
+			echo '</select><p class="description">' . esc_html($f[4]) . '</p></td></tr>';
+			continue;
+		}
 		echo '<input id="scpt_' . esc_attr($key) . '" name="' . esc_attr($key) . '" type="' . ($f[1] === 'text' ? 'text' : 'number') . '" class="regular-text" value="' . esc_attr($value) . '"'
 			. ($f[1] === 'text' ? ' maxlength="' . (int) $f[3] . '"' : ' min="' . (int) $f[2] . '" max="' . (int) $f[3] . '"') . ' autocomplete="off">';
 		if ($key === 'access_code') {
@@ -117,15 +182,16 @@ function scpt_link_policy_html() {
 	$minutes = max(1, (int) round($cfg->int('ip_ttl') / 60));
 	$pipe = max(1, (int) round($cfg->int('pipe_ttl') / 60));
 	$stats = (int) $cfg->int('stats_retention_days');
+	$diary = $cfg->int('diary_keep');
 	if (strpos(get_locale(), 'it') === 0) {
 		return '<h3>Server chat di ScreepT</h3>'
 			. '<p>Titolare del trattamento: ' . $name . ' (contatto: ' . $mail . '). Questo server &egrave; opzionale: chi usa ScreepT lo sceglie, chat per chat. Le chat lasciate su &laquo;solo diretto&raquo; non lo contattano.</p>'
-			. '<p><strong>Dati trattati per le chat che lo usano:</strong> identificativo della chiave pubblica; nome utente e nome visualizzato scelti dall&rsquo;utente; elenco degli identificativi dei contatti consentiti; orario dell&rsquo;ultimo accesso e numero di aggiornamenti; l&rsquo;indirizzo dell&rsquo;utente, <em>cifrato dall&rsquo;applicazione in modo che solo il contatto destinatario possa leggerlo</em> (dimenticato dopo circa ' . $minutes . ' minuti senza aggiornamenti); dati di chat cifrati da un estremo all&rsquo;altro, conservati al massimo ' . $pipe . ' minuti finch&eacute; l&rsquo;altra persona non li ritira. Contatori statistici orari senza identificativi (' . $stats . ' giorni). Il server non pu&ograve; leggere messaggi n&eacute; indirizzi. Il fornitore di hosting pu&ograve; registrare l&rsquo;indirizzo di rete di ogni richiesta nei propri log di accesso.</p>'
+			. '<p><strong>Dati trattati per le chat che lo usano:</strong> identificativo della chiave pubblica; nome utente e nome visualizzato scelti dall&rsquo;utente; elenco degli identificativi dei contatti consentiti; orario dell&rsquo;ultimo accesso e numero di aggiornamenti; l&rsquo;indirizzo dell&rsquo;utente, <em>cifrato dall&rsquo;applicazione in modo che solo il contatto destinatario possa leggerlo</em> (dimenticato dopo circa ' . $minutes . ' minuti senza aggiornamenti); dati di chat cifrati da un estremo all&rsquo;altro, conservati al massimo ' . $pipe . ' minuti finch&eacute; l&rsquo;altra persona non li ritira. Contatori statistici orari senza identificativi (' . $stats . ' giorni). ' . ($diary === 0 ? '' : 'Solo quando il gestore lo accende per risolvere un problema, un diario tecnico degli esiti dei collegamenti, senza indirizzi, nomi, identificativi o contenuti, con codici che cambiano ogni giorno (conservazione: ' . ScptLink\Diary::keepText($diary, true) . ').') . ' Il server non pu&ograve; leggere messaggi n&eacute; indirizzi. Il fornitore di hosting pu&ograve; registrare l&rsquo;indirizzo di rete di ogni richiesta nei propri log di accesso.</p>'
 			. '<p><strong>Finalit&agrave; e base giuridica:</strong> permettere ai contatti di trovarsi e raggiungersi (richiesta dell&rsquo;utente, art. 6.1.b GDPR) e gestire il servizio in sicurezza (legittimo interesse, art. 6.1.f). <strong>Conservazione:</strong> i record di chi non si collega da ' . $users . ' giorni sono cancellati. <strong>Diritti:</strong> l&rsquo;utente pu&ograve; cancellare il proprio record disattivando o cambiando il server in ScreepT, oppure scrivendo a ' . $mail . '; pu&ograve; chiedere accesso, rettifica, limitazione e opposizione, e proporre reclamo all&rsquo;autorit&agrave; di controllo (in Italia il Garante per la protezione dei dati personali).</p>';
 	}
 	return '<h3>ScreepT chat server</h3>'
 		. '<p>Controller: ' . $name . ' (contact: ' . $mail . '). This server is optional: people who use ScreepT choose it chat by chat. Chats left on "direct only" never contact it.</p>'
-		. '<p><strong>Data processed for chats that use it:</strong> the identifier of a public key; the user name and display name the person chose; the identifiers of the contacts they allow; the time of the last visit and the number of updates; the person\'s address, <em>encrypted by the application so that only the intended contact can read it</em> (forgotten after about ' . $minutes . ' minutes without news); end-to-end encrypted chat data, kept at most ' . $pipe . ' minutes until the other person collects it. Hourly statistical counters without identifiers (' . $stats . ' days). The server cannot read messages or addresses. The hosting provider may log the network address of each request in its own access logs.</p>'
+		. '<p><strong>Data processed for chats that use it:</strong> the identifier of a public key; the user name and display name the person chose; the identifiers of the contacts they allow; the time of the last visit and the number of updates; the person\'s address, <em>encrypted by the application so that only the intended contact can read it</em> (forgotten after about ' . $minutes . ' minutes without news); end-to-end encrypted chat data, kept at most ' . $pipe . ' minutes until the other person collects it. Hourly statistical counters without identifiers (' . $stats . ' days). ' . ($diary === 0 ? '' : 'Only while the operator turns it on to solve a problem, a technical diary of how connections went, without addresses, names, identifiers or content, with codes that change every day (kept: ' . ScptLink\Diary::keepText($diary) . ').') . ' The server cannot read messages or addresses. The hosting provider may log the network address of each request in its own access logs.</p>'
 		. '<p><strong>Purpose and legal basis:</strong> letting contacts find and reach each other (the person\'s request, Art. 6(1)(b) GDPR) and running the service securely (legitimate interest, Art. 6(1)(f)). <strong>Retention:</strong> records of people who have not connected for ' . $users . ' days are deleted. <strong>Rights:</strong> a person can delete their record by turning the server off or changing it in ScreepT, or by writing to ' . $mail . '; they may ask for access, rectification, restriction and objection, and lodge a complaint with their data protection authority.</p>';
 }
 
@@ -145,7 +211,7 @@ add_action('admin_post_scpt_link_save', function () {
 		wp_die('Not allowed');
 	}
 	check_admin_referer('scpt_link_save');
-	$out = array();
+	$out = scpt_link_settings(); // what this page does not edit stays
 	foreach (scpt_link_setting_fields() as $key => $f) {
 		$raw = isset($_POST[$key]) ? wp_unslash($_POST[$key]) : '';
 		if ($f[1] === 'text') {
@@ -157,6 +223,8 @@ add_action('admin_post_scpt_link_save', function () {
 			if ($key === 'server_name' && $out[$key] === '') {
 				$out[$key] = 'SCPT Link Server';
 			}
+		} elseif ($f[1] === 'choice') {
+			$out[$key] = isset($f[2][(int) $raw]) && is_numeric($raw) ? (int) $raw : scpt_link_config()->int($key);
 		} else {
 			$n = (int) $raw;
 			$n = max($f[2], min($f[3], $n));
@@ -167,6 +235,11 @@ add_action('admin_post_scpt_link_save', function () {
 		$out['access_code'] = wp_generate_password(32, false, false);
 	}
 	update_option('scpt_link_settings', $out, false);
+	if ($out['diary_keep'] === 0) {
+		scpt_link_store()->diary()->clear();
+	} else {
+		scpt_link_store()->diary()->cleanup(time());
+	}
 	wp_safe_redirect(admin_url('admin.php?page=scpt-link-settings&saved=1'));
 	exit;
 });

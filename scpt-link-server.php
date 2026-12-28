@@ -2,7 +2,7 @@
 /*
  * Plugin Name: SCPT Link Server
  * Description: Meeting point for ScreepT secure chat: finds contacts by name and current address, relays live encrypted chats and keeps sealed messages for contacts who are offline. It cannot read anything. Dashboard with online users and statistics.
- * Version: 0.1.0
+ * Version: 0.1.2
  * Requires PHP: 7.2
  * Requires at least: 5.2
  * Author: AM-Design-Development
@@ -15,7 +15,9 @@ if (!defined('ABSPATH')) {
 }
 
 define('SCPT_LINK_PLUGIN_FILE', __FILE__);
-define('SCPT_LINK_DB_VERSION', '1');
+define('SCPT_LINK_DB_VERSION', '2');
+/** The diary turned on without an end (Unix time, year 2100) */
+define('SCPT_LINK_NO_END', 4102444800);
 
 require_once __DIR__ . '/core/autoload.php';
 require_once __DIR__ . '/admin/admin.php';

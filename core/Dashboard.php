@@ -2,6 +2,7 @@
 /*
  * SCPT Link Server - the dashboard: current numbers, charts over time and the list of people. Plain HTML with inline SVG, no
  * JavaScript and no outside library, so it works inside the WordPress admin and in the standalone page alike.
+ * (the script that keeps it up to date is the one of live()).
  *
  * What it shows is what the server knows: counters per hour (no message, no address history) and the current user records.
  * Addresses are masked; times are UTC.
@@ -152,7 +153,7 @@ color:var(--ink);font-size:13px;max-width:1180px}
 		$h .= self::card('Traffic relayed', 'Encrypted bytes passed on (the server cannot read them)', self::chart($series($sum['pipe_bytes']), 'bar', 'bytes'));
 		$h .= self::card('Messages stored', 'Sealed messages left for contacts who were offline', self::chart($series($sum['mb_put']), 'bar', null));
 		$h .= self::card('Address updates and lookups', 'Presence updates received', self::chart($series($sum['presence']), 'line', null));
-		$h .= '</div>';
+		$h .= '</div>' . self::diary($store->diary(), $cfg, $now);
 
 		$h .= '<h3>People</h3><table><thead><tr><th>Status</th><th>User name</th><th>Shown as</th><th>Application</th><th>Last seen</th><th>Updates</th></tr></thead><tbody>';
 		if (!$list) {
@@ -166,7 +167,7 @@ color:var(--ink);font-size:13px;max-width:1180px}
 		}
 		$h .= '</tbody></table>';
 		$h .= '<p class="scptd-note">The server stores public keys, the names people chose, encrypted addresses that only the intended contact can open (forgotten after '
-			. (int) ($cfg->int('ip_ttl') / 60) . ' minutes without news), sealed messages until picked up or expired, and hourly counters. It cannot read messages.</p>';
+			. (int) ($cfg->int('ip_ttl') / 60) . ' minutes without news), sealed messages until picked up or expired, hourly counters and, only while it is on, the connection diary. It cannot read messages.</p>';
 
 		$h .= '<details><summary>Table of the data in the charts</summary><table><thead><tr><th>Period (UTC)</th><th>Online peak</th><th>Requests</th><th>Connections</th><th>Relayed</th><th>Messages stored</th><th>Presence</th></tr></thead><tbody>';
 		$rowsP = $series($peak);
@@ -181,6 +182,62 @@ color:var(--ink);font-size:13px;max-width:1180px}
 		}
 		$h .= '</tbody></table></details></div>';
 		return $h;
+	}
+
+	/** The connection diary: meetings, then calls and errors, then the same as text to be copied */
+	private static function diary(Diary $diary, Config $cfg, $now) {
+		$h = '<h3 id="diary">Connection diary</h3>';
+		$meetings = $diary->meetings($now);
+		$lines = $diary->lines($now);
+		$until = $diary->isOn($now) ? 'On.' : 'Off: nothing is being written.';
+		$h .= '<p class="scptd-note">' . $until . ' It says why people do not reach each other. No address, name, key or content: the codes stand for a device or a meeting, change every day. Lines are kept: '
+			. self::esc(Diary::keepText($cfg->int('diary_keep'))) . ', at most ' . (int) $cfg->int('diary_max_mb') . ' MB; the newest are shown.</p>';
+		if (!$meetings && !$lines) {
+			return $h;
+		}
+		$text = "SCPT Link Server " . Api::VERSION . " - connection diary (UTC)\n\nMeetings\n";
+		$h .= '<table><thead><tr><th>Meeting</th><th>Code</th><th>What happened</th><th>Lasted</th><th>Pieces: caller / answerer</th><th>Data</th></tr></thead><tbody>';
+		foreach ($meetings as $m) {
+			$row = array(gmdate('M j H:i:s', $m['started']), $m['who'], Diary::verdict($m, $now), ((int) $m['last'] - (int) $m['started']) . ' s',
+				(int) $m['sent0'] . ' / ' . (int) $m['sent1'], self::bytes($m['bytes']));
+			$h .= '<tr><td>' . implode('</td><td>', array_map(array(__CLASS__, 'esc'), $row)) . '</td></tr>';
+			$text .= implode(' | ', $row) . "\n";
+		}
+		$h .= ($meetings ? '' : '<tr><td colspan="6">No meeting: no two apps tried to reach each other through this server.</td></tr>') . '</tbody></table>';
+		$h .= '<table><thead><tr><th>Last time</th><th>Device</th><th>Call</th><th>Result</th><th>Meaning</th><th>Detail</th><th>Times</th></tr></thead><tbody>';
+		$text .= "\nCalls and errors\n";
+		foreach ($lines as $l) {
+			$row = array(gmdate('M j H:i:s', $l['last']), $l['who'] === '' ? "\u{2014}" : $l['who'], $l['what'], $l['result'], Diary::explain($l['what'], $l['result']), $l['detail'], (int) $l['n']);
+			$h .= '<tr><td>' . implode('</td><td>', array_map(array(__CLASS__, 'esc'), $row)) . '</td></tr>';
+			$text .= implode(' | ', $row) . "\n";
+		}
+		return $h . '</tbody></table><details><summary>The diary as text, to copy</summary><textarea readonly rows="12" style="width:100%;font-family:monospace">' . self::esc($text) . '</textarea></details>';
+	}
+
+	/**
+	 * Puts the dashboard in a box that is loaded again every few seconds while the page is in sight. The next request leaves only
+	 * after the answer to the one before; when the server does not answer the wait grows. It stops while text is being selected.
+	 *
+	 * @param string $url where the same dashboard can be read alone, @param string $nonce for a Content-Security-Policy, or empty
+	 */
+	public static function live($html, $url, $seconds, $nonce = '') {
+		if ($seconds < 1) {
+			return $html;
+		}
+		$js = '(function(){var box=document.getElementById("scptd-live"),note=document.getElementById("scptd-state"),url=' . json_encode($url, JSON_HEX_TAG | JSON_HEX_AMP)
+			. ',every=' . (int) $seconds . ',wait=every;'
+			. 'function name(d){var s=d.querySelector("summary");return s?s.textContent:"";}'
+			. 'function busy(){var s=window.getSelection(),a=document.activeElement;return(s&&!s.isCollapsed&&box.contains(s.anchorNode))||(a&&a.tagName==="TEXTAREA"&&box.contains(a));}'
+			. 'function next(){setTimeout(run,wait*1000);}'
+			. 'function run(){if(document.hidden||busy()){next();return;}'
+			. 'fetch(url,{credentials:"same-origin",cache:"no-store"}).then(function(r){if(!r.ok){throw r.status;}return r.text();}).then(function(t){'
+			. 'if(t.indexOf("scptd-kpis")<0){throw 0;}if(busy()){return;}var open=[];box.querySelectorAll("details[open]").forEach(function(d){open.push(name(d));});'
+			. 'box.innerHTML=t;box.querySelectorAll("details").forEach(function(d){d.open=open.indexOf(name(d))>=0;});wait=every;'
+			. 'note.textContent="Live: updated every "+every+" s, last at "+new Date().toLocaleTimeString();'
+			. '}).catch(function(){wait=Math.min(60,wait*2);note.textContent="Not updating now: next try in "+wait+" s. If it lasts, reload the page.";}).then(next);}'
+			. 'next();})();';
+		return '<p id="scptd-state" style="color:#787c82;margin:6px 0">Live: updated every ' . (int) $seconds . ' s</p><div id="scptd-live">' . $html . '</div><script'
+			. ($nonce === '' ? '' : ' nonce="' . self::esc($nonce) . '"') . '>' . $js . '</script>';
 	}
 
 	private static function card($title, $sub, $svg) {

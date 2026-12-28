@@ -12,6 +12,7 @@
 | Sealed offline messages (mailbox) | **no**: sealed by the apps | until picked up or expired (at most 30 days) |
 | Rate-limit counters | a daily-salted hash of the address, never the address | about 1 hour |
 | Statistics (dashboard) | counters per hour, no identifiers | `stats_retention_days` (120) |
+| Connection diary (off by default) | results of the calls and of the meetings, with a code per device or meeting made with a random secret that is deleted the day after; no address, name, handle, token or content | `diary_keep` (2 days; from never to always), at most `diary_max_mb` (500 MB) |
 
 The server never stores a readable IP address. It does see the address of every request while it is served, as any web server
 does: **your web host's access logs and any security plugin keep them** according to their own settings. Configure those

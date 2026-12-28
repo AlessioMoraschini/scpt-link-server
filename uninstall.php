@@ -8,7 +8,7 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 }
 
 global $wpdb;
-foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'rate', 'stats') as $table) {
+foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'sealed', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $table) {
 	$wpdb->query('DROP TABLE IF EXISTS `' . $wpdb->prefix . 'scpt_' . $table . '`');
 }
 delete_option('scpt_link_settings');
