@@ -13,7 +13,7 @@ final class Schema {
 	/** Names of the tables with the prefix applied */
 	public static function names($prefix) {
 		$names = array();
-		foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'sealed', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $n) {
+		foreach (array('users', 'pipes', 'pipe_state', 'mailbox', 'sealed', 'invites', 'rate', 'stats', 'diary', 'diary_meet', 'diary_salt') as $n) {
 			$names[$n] = $prefix . $n;
 		}
 		return $names;
@@ -45,6 +45,14 @@ final class Schema {
 			box VARCHAR(400) NOT NULL,
 			expires BIGINT NOT NULL,
 			PRIMARY KEY (owner, for_handle)
+		)$tail";
+		$s[] = "CREATE TABLE IF NOT EXISTS {$t['invites']} (
+			for_handle VARCHAR(32) NOT NULL,
+			owner VARCHAR(32) NOT NULL,
+			box TEXT NOT NULL,
+			created BIGINT NOT NULL,
+			expires BIGINT NOT NULL,
+			PRIMARY KEY (for_handle, owner)
 		)$tail";
 		$s[] = "CREATE UNIQUE INDEX IF NOT EXISTS {$t['users']}_username ON {$t['users']} (username)";
 		$s[] = "CREATE INDEX IF NOT EXISTS {$t['users']}_seen ON {$t['users']} (last_seen)";

@@ -16,12 +16,12 @@ function scptLinkBoot() {
 	$db = new ScptLink\PdoDb($pdo);
 	$cfg = new ScptLink\Config(isset($conf['settings']) ? $conf['settings'] : array());
 	$store = new ScptLink\Store($db, isset($d['prefix']) ? $d['prefix'] : 'scpt_', $cfg);
-	if (!is_file(__DIR__ . '/data/.installed-2')) {
+	if (!is_file(__DIR__ . '/data/.installed-3')) {
 		$store->install();
 		if (!is_dir(__DIR__ . '/data')) {
 			mkdir(__DIR__ . '/data', 0750, true);
 		}
-		file_put_contents(__DIR__ . '/data/.installed-2', date('c'));
+		file_put_contents(__DIR__ . '/data/.installed-3', date('c'));
 	}
 	return array('api' => new ScptLink\Api($store, $cfg), 'store' => $store, 'cfg' => $cfg, 'conf' => $conf);
 }

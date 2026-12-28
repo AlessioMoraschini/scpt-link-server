@@ -36,8 +36,9 @@ final class Store {
 		return $rows ? $rows[0] : null;
 	}
 
+	/** Capital letters are kept as written but do not make another name: "Mario" and "mario" are the same person */
 	public function userByName($username) {
-		$rows = $this->db->all("SELECT * FROM {$this->t['users']} WHERE username = ?", array($username));
+		$rows = $this->db->all("SELECT * FROM {$this->t['users']} WHERE LOWER(username) = ?", array(strtolower($username)));
 		return $rows ? $rows[0] : null;
 	}
 
@@ -104,6 +105,7 @@ final class Store {
 	/** Forgets the user entirely (name and key included) */
 	public function deleteUser($handle) {
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE owner = ?", array($handle));
+		$this->db->exec("DELETE FROM {$this->t['invites']} WHERE owner = ? OR for_handle = ?", array($handle, $handle));
 		return $this->db->exec("DELETE FROM {$this->t['users']} WHERE handle = ?", array($handle)) > 0;
 	}
 
@@ -124,6 +126,31 @@ final class Store {
 	public function sealedFor($owner, $for, $now) {
 		$rows = $this->db->all("SELECT box FROM {$this->t['sealed']} WHERE owner = ? AND for_handle = ? AND expires >= ?", array($owner, $for, $now));
 		return $rows ? $rows[0]['box'] : null;
+	}
+
+	/**
+	 * Keeps a sealed invite until its receiver picks it up; another one of the same sender takes its place.
+	 *
+	 * @return bool false when too many are waiting for that person
+	 */
+	public function putInvite($owner, $for, $blob, $now, $expires) {
+		$rows = $this->db->all("SELECT COUNT(*) AS c FROM {$this->t['invites']} WHERE for_handle = ? AND owner <> ? AND expires >= ?", array($for, $owner, $now));
+		if ((int) $rows[0]['c'] >= $this->cfg->int('invites_per_user_max')) {
+			return false;
+		}
+		$this->dropInvite($owner, $for);
+		$this->db->insertIgnore($this->t['invites'], array('for_handle' => $for, 'owner' => $owner, 'box' => $blob, 'created' => $now, 'expires' => $expires));
+		return true;
+	}
+
+	public function dropInvite($owner, $for) {
+		$this->db->exec("DELETE FROM {$this->t['invites']} WHERE owner = ? AND for_handle = ?", array($owner, $for));
+	}
+
+	/** The invites waiting for that person, with who sent them */
+	public function invitesFor($handle, $now) {
+		return $this->db->all("SELECT i.owner, i.box, u.username, u.name FROM {$this->t['invites']} i JOIN {$this->t['users']} u ON u.handle = i.owner
+			WHERE i.for_handle = ? AND i.expires >= ? ORDER BY i.created", array($handle, $now));
 	}
 
 	// ------------------------------------------------------------------------------------------- counters
@@ -273,6 +300,7 @@ final class Store {
 		$this->db->exec("DELETE FROM {$this->t['mailbox']} WHERE expires < ?", array($now));
 		$this->db->exec("DELETE FROM {$this->t['rate']} WHERE mn < ?", array(intdiv($now, 60) - 60));
 		$this->db->exec("DELETE FROM {$this->t['sealed']} WHERE expires < ?", array($now));
+		$this->db->exec("DELETE FROM {$this->t['invites']} WHERE expires < ?", array($now));
 		$this->db->exec("DELETE FROM {$this->t['users']} WHERE last_seen < ?", array($now - $this->cfg->int('user_retention_days') * 86400));
 		$this->db->exec("DELETE FROM {$this->t['stats']} WHERE hr < ?", array($now - $this->cfg->int('stats_retention_days') * 86400));
 		$this->diary()->cleanup($now);

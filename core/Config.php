@@ -33,6 +33,9 @@ final class Config {
 		'rate_ip' => 600,
 		'rate_presence' => 12,
 		'rate_lookup' => 60,
+		// invites by user name: sent in a minute by one user, waiting for one user
+		'rate_invite' => 5,
+		'invites_per_user_max' => 20,
 		// the connection diary (see Diary) is written until this moment (Unix time); 0 = off
 		'diary_until' => 0,
 		// seconds a line of the diary is kept: 0 = never written, -1 = always

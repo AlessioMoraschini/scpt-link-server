@@ -12,7 +12,7 @@ namespace ScptLink;
 final class Api {
 
 	const PROTOCOL = 1;
-	const VERSION = '0.1.2';
+	const VERSION = '0.1.3';
 	/** Signed requests older/newer than this (milliseconds) are refused */
 	const CLOCK_SKEW_MS = 300000;
 
@@ -62,7 +62,7 @@ final class Api {
 			$now = $this->now();
 			$diary = $this->store->diary();
 			if ($diary->isOn($now)) {
-				$what = preg_match('#^/?v1/(info|presence|lookup|forget|pipe|mailbox)(/|$)#', $route, $m) ? $m[1] : 'other';
+				$what = preg_match('#^/?v1/(info|presence|lookup|invite|forget|pipe|mailbox)(/|$)#', $route, $m) ? $m[1] : 'other';
 				if ($answer[0] >= 400) {
 					$diary->line($this->who, $what, $this->result === 'ok' ? $answer[1]['error'] : $this->result, $this->detail, $now);
 				} elseif ($what === 'presence' || $what === 'lookup') {
@@ -118,6 +118,9 @@ final class Api {
 			if ($method === 'POST' && $route === '/v1/lookup') {
 				return $this->lookup($body, $now);
 			}
+			if ($method === 'POST' && ($route === '/v1/invite' || $route === '/v1/invite/done')) {
+				return $this->invite($body, $route === '/v1/invite/done', $now);
+			}
 			if ($method === 'POST' && $route === '/v1/forget') {
 				return $this->forget($body, $now);
 			}
@@ -171,7 +174,7 @@ final class Api {
 			'time' => $now,
 			'code_required' => $this->cfg->get('access_code') !== '',
 			'signatures' => Crypto::haveOpenssl(),
-			'features' => array('directory', 'pipe', 'mailbox'),
+			'features' => array('directory', 'pipe', 'mailbox', 'invites'),
 			'limits' => array(
 				'pipe_chunk_max' => $this->cfg->int('pipe_chunk_max'),
 				'pipe_wait_max' => $this->cfg->int('pipe_wait_max'),
@@ -203,8 +206,8 @@ final class Api {
 		if ($ts === null) {
 			return $this->error(400, 'bad_request', 'ts must be an integer');
 		}
-		if ($username !== '' && !preg_match('/^[a-z0-9][a-z0-9._-]{2,23}$/', $username)) {
-			return $this->error(400, 'bad_username', 'A user name has 3-24 characters: a-z 0-9 . _ -');
+		if ($username !== '' && !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{2,23}$/', $username)) {
+			return $this->error(400, 'bad_username', 'A user name has 3-24 characters: a-z A-Z 0-9 . _ -');
 		}
 		if ($this->length($name) > 40 || preg_match('/[\x00-\x1f\x7f]/', $name)) {
 			return $this->error(400, 'bad_name', 'The name has at most 40 characters and no control characters');
@@ -269,14 +272,18 @@ final class Api {
 			$this->store->bump('new_users', 1, $now);
 		}
 		$this->store->peak('online_max', $this->store->onlineCount($now), $now);
-		return array(200, array('ok' => true, 'handle' => $handle, 'created' => $result === 'created', 'seen' => $ip, 'time' => $now));
+		$out = array('ok' => true, 'handle' => $handle, 'created' => $result === 'created', 'seen' => $ip, 'time' => $now);
+		foreach ($this->store->invitesFor($handle, $now) as $i) {
+			$out['invites'][] = array('from' => $i['owner'], 'username' => (string) $i['username'], 'name' => $i['name'], 'blob' => $i['box']);
+		}
+		return array(200, $out);
 	}
 
 	private function lookup(array $b, $now) {
 		$req = isset($b['req']) && is_string($b['req']) ? $b['req'] : '';
 		$who = isset($b['who']) && is_string($b['who']) ? $b['who'] : '';
 		$ts = $this->intOf(isset($b['ts']) ? $b['ts'] : null);
-		if (!preg_match('/^[0-9a-f]{32}$/', $req) || $ts === null || !preg_match('/^([0-9a-f]{32}|[a-z0-9][a-z0-9._-]{2,23})$/', $who)) {
+		if (!preg_match('/^[0-9a-f]{32}$/', $req) || $ts === null || !preg_match('/^([0-9a-f]{32}|[A-Za-z0-9][A-Za-z0-9._-]{2,23})$/', $who)) {
 			return $this->error(400, 'bad_request', 'req, who and ts are needed');
 		}
 		if (abs($now * 1000 - $ts) > self::CLOCK_SKEW_MS) {
@@ -320,6 +327,54 @@ final class Api {
 			$out['sealed'] = $sealed;
 		}
 		return array(200, $out);
+	}
+
+	/**
+	 * Leaves a sealed invite for somebody who chose a user name, or ($done) removes one that was received. The receiver gets it with the
+	 * answer to its next presence update.
+	 */
+	private function invite(array $b, $done, $now) {
+		$req = isset($b['req']) && is_string($b['req']) ? $b['req'] : '';
+		$who = isset($b['who']) && is_string($b['who']) ? $b['who'] : '';
+		$ts = $this->intOf(isset($b['ts']) ? $b['ts'] : null);
+		$ttl = $done ? 0 : $this->intOf(isset($b['ttl']) ? $b['ttl'] : null);
+		$blob = !$done && isset($b['blob']) && is_string($b['blob']) ? $b['blob'] : '';
+		if (!preg_match('/^[0-9a-f]{32}$/', $req) || !preg_match('/^[0-9a-f]{32}$/', $who) || $ts === null
+				|| (!$done && ($ttl === null || $ttl < 60 || $ttl > 86400 || strlen($blob) > 6000 || strlen($blob) < 40 || !$this->isBase64($blob)))) {
+			return $this->error(400, 'bad_request', 'req and who are handles, ttl is 60-86400 seconds, blob is base64 up to 6000 characters');
+		}
+		if (abs($now * 1000 - $ts) > self::CLOCK_SKEW_MS) {
+			$this->detail = 'off by about ' . (int) round(abs($now * 1000 - $ts) / 60000) . ' minutes';
+			return $this->error(400, 'clock', 'The time of the request is too far from the server time', array('time' => $now));
+		}
+		$this->who = $req;
+		$me = $this->store->user($req);
+		$der = $me === null ? null : Crypto::parseKey($me['pubkey']);
+		$message = $done ? array('SCPT-LINK-INVITE-DONE-1', $req, $ts, $who) : array('SCPT-LINK-INVITE-1', $req, $ts, $who, $ttl, hash('sha256', $blob));
+		if ($der === null || !Crypto::verify($der, implode("\n", $message), isset($b['sig']) ? $b['sig'] : null)) {
+			$this->store->bump('denied', 1, $now);
+			return $this->error(403, 'bad_signature', 'Register first, then sign the invite with the same key');
+		}
+		if ($done) {
+			$this->store->dropInvite($who, $req);
+			return array(200, array('ok' => true));
+		}
+		if (!$this->store->hit('inv:' . $req, $now, $this->cfg->int('rate_invite'))) {
+			$this->store->bump('ratelimited', 1, $now);
+			return $this->error(429, 'rate_limited', 'Invites are limited');
+		}
+		if ($me['username'] === null) {
+			return $this->error(403, 'no_name', 'Choose a user name first: who receives the invite must see who it is from');
+		}
+		$target = $this->store->user($who);
+		if ($target === null || $target['username'] === null || $who === $req) {
+			return $this->error(404, 'unknown_user', 'Nobody with that name can be invited');
+		}
+		if (!$this->store->putInvite($req, $who, $blob, $now, $now + $ttl)) {
+			return $this->error(507, 'invites_full', 'Too many invites are waiting for that person');
+		}
+		$this->store->bump('invite', 1, $now);
+		return array(201, array('ok' => true));
 	}
 
 	private function diaryCode($handle, $now) {

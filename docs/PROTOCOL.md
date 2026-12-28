@@ -24,14 +24,15 @@ The signed text is UTF-8, fields joined by `\n`, no trailing newline. `ts` is un
 
 ## POST /presence  (directory)
 Announces "I am here" every ~60 s. Body: `key, handle, username, name, app, allow, sealed, ts, sig`.
-- `username`: empty, or 3-24 of `a-z 0-9 . _ -`, starting with a letter/digit, **lower case** (nothing is rewritten under a
-  signature). First come, first served, bound to the key: `409 username_taken` otherwise.
+- `username`: empty, or 3-24 of `a-z A-Z 0-9 . _ -`, starting with a letter/digit. Kept as written, compared without case (0.1.2 and older
+  refuse capital letters). First come, first served, bound to the key: `409 username_taken` otherwise.
 - `name`: display name, up to 40 characters. `app`: label such as `ScreepT 0.9.120`, `[A-Za-z0-9 ._-]`, up to 40.
 - `allow`: comma separated handles (up to 200) that may see me online. Empty = nobody.
 - `sealed`: `handle:blob,handle:blob`: my address (`host:port`) encrypted by the app for each handle in `allow` (base64, 16-400 characters). The server stores the blobs for `ip_ttl` seconds and hands each one only to the handle it is for. It never stores a readable address; the app learns its public address from `seen`.
 - signed text: `SCPT-LINK-PRESENCE-2`, handle, ts, username, name, app, SHA-256 hex of the `allow` string as sent, SHA-256 hex of the `sealed` string as sent.
 - `ts` must be greater than the previous update's (`409 stale`): old messages cannot be replayed.
 - Answer: `{ ok, handle, created, seen, time }`; `seen` = the address the server sees (useful to learn one's public address).
+- `invites` is added to the answer when some are waiting: `[{from, username, name, blob}]` (see invite). They come again until `invite/done`.
 - Errors: `400 bad_key|bad_handle|bad_username|bad_name|bad_app|bad_allow|bad_sealed|clock`, `403 bad_signature`, `409`, `429`, `503 full`.
 
 ## POST /lookup
@@ -39,6 +40,18 @@ Body: `req` (my handle), `who` (a handle or a user name), `ts`, `sig` over `SCPT
 be registered (`403` otherwise). Answer `{ found: false }` or `{ found, handle, username, name, key, online, last_seen }`; `online` and
 `last_seen` are real only when the target lists the requester in `allow` (else `false` / `0`). `sealed` (the blob the target left for the requester) is
 added when there is one: only the requester's app can open it.
+
+## POST /invite  (feature `invites`)
+Leaves an invite for somebody found by user name. Body: `req` (my handle), `who` (their handle, from `lookup`), `ttl` (60-86400 seconds),
+`blob` (base64, up to 6000), `ts`, `sig` over `SCPT-LINK-INVITE-1`, req, ts, who, ttl, SHA-256 hex of blob. Both must have a user name. One
+invite for each sender and receiver: a new one takes the place of the old. `201 { ok }`; `403 no_name|bad_signature`, `404 unknown_user`,
+`429`, `507 invites_full`.
+
+The blob is base64 of: 91 bytes X.509 public key of a one-time P-256 key + AES-GCM of the invite text, with key SHA-256 of
+`SCPT-Link/server-invite/v1|req|who|` + one-time key + receiver key + ECDH secret. The server never holds what opens it. It does say
+which key a name belongs to: the safety number of the chat shows if it lied.
+
+`POST /invite/done` `{ req, who, ts, sig }`, `sig` over `SCPT-LINK-INVITE-DONE-1`, req (the receiver), ts, who (the sender): deletes it.
 
 ## POST /forget
 Deletes my record. Body `key, ts, sig` over `SCPT-LINK-FORGET-1`, handle, ts.

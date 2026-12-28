@@ -9,6 +9,7 @@
 | List of handles of the contacts a person allows ("allow list") | yes (who may see whom: a social graph of pseudonyms) | with the record |
 | The person's address (IP:port) | **no**: encrypted by the app for each contact with a key only the two share | `ip_ttl` (10 min) after the last update |
 | Live chat data (pipe) | **no**: end-to-end encrypted, opaque; only its size and timing are visible | until picked up, at most `pipe_ttl` (15 min) |
+| Sealed invites by user name, with the handles of who sends and who receives | **no** for the invite: encrypted for the receiver; the handles are pseudonymous | until picked up or expired (at most 1 day) |
 | Sealed offline messages (mailbox) | **no**: sealed by the apps | until picked up or expired (at most 30 days) |
 | Rate-limit counters | a daily-salted hash of the address, never the address | about 1 hour |
 | Statistics (dashboard) | counters per hour, no identifiers | `stats_retention_days` (120) |

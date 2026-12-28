@@ -138,8 +138,10 @@ same(404, $s, 'unknown route');
 $alice = new Person();
 $bob = new Person();
 $carolHandle = str_repeat('c', 32);
-list($s, $o) = $alice->presence($r, array('username' => 'Alice', 'name' => 'Alice A.', 'allow' => $bob->handle));
-same('bad_username', $o['error'], 'user names are lower case: nothing is rewritten under a signature');
+$caps = new Rig();
+list($s, $o) = $alice->presence($caps, array('username' => 'Alice'));
+same(200, $s, 'capital letters are allowed in a user name');
+same('Alice', $caps->store->user($alice->handle)['username'], 'and kept as written');
 list($s, $o) = $alice->presence($r, array('username' => 'alice', 'name' => 'Alice A.', 'allow' => $bob->handle));
 same(200, $s, 'presence created');
 same(true, $o['created'], 'presence created flag');
@@ -154,6 +156,8 @@ same(false, $o['created'], 'second presence is an update');
 list($s, $o) = $bob->presence($r, array('username' => 'alice'));
 same(409, $s, 'user name taken by another key');
 same('username_taken', $o['error'], 'username_taken code');
+list($s, $o) = $bob->presence($r, array('username' => 'ALICE'));
+same('username_taken', isset($o['error']) ? $o['error'] : '', 'a name that differs only by its capital letters is the same name');
 list($s, $o) = $bob->presence($r, array('username' => 'bob'));
 same(200, $s, 'bob registers without publishing his address');
 
@@ -497,6 +501,53 @@ same(0, $count(), 'the diary is deleted after two days');
 $live = \ScptLink\Dashboard::live('<i>x</i>', '/a?b=1&c=</script>', 2, 'n1');
 check(strpos($live, 'every=2') !== false && strpos($live, 'nonce="n1"') !== false && substr_count($live, '</script>') === 1, 'the live dashboard has its script');
 same('<i>x</i>', \ScptLink\Dashboard::live('<i>x</i>', '/a', 0), 'and none when it is off');
+
+// ================================================================================================ invites by user name
+
+$n = new Rig();
+$ann = new Person();
+$ben = new Person();
+$send = function ($from, $to, $blob, array $o = array()) use ($n) {
+	$ts = $n->now * 1000;
+	$ttl = isset($o['ttl']) ? $o['ttl'] : 3600;
+	$body = array('req' => $from->handle, 'who' => $to->handle, 'ttl' => $ttl, 'blob' => $blob, 'ts' => $ts,
+		'sig' => (isset($o['signer']) ? $o['signer'] : $from)->sign(implode("\n", array('SCPT-LINK-INVITE-1', $from->handle, $ts, $to->handle, $ttl, hash('sha256', $blob)))));
+	return $n->call('POST', '/v1/invite', $body);
+};
+$blob1 = base64_encode(str_repeat('a', 200));
+$blob2 = base64_encode(str_repeat('b', 200));
+$ann->presence($n);
+$ben->presence($n, array('username' => 'Ben'));
+same('no_name', $send($ann, $ben, $blob1)[1]['error'], 'who invites needs a name');
+$n->now++;
+$ann->presence($n, array('username' => 'Ann', 'name' => 'Ann A.'));
+same(403, $send($ann, $ben, $blob1, array('signer' => $ben))[0], 'nobody invites in the name of another');
+same(400, $send($ann, $ben, $blob1, array('ttl' => 86401))[0], 'a day at most');
+same(404, $send($ann, new Person(), $blob1)[0], 'unknown receiver');
+same(201, $send($ann, $ben, $blob1)[0], 'invite left');
+same(201, $send($ann, $ben, $blob2)[0], 'another one');
+same($ben->handle, $ann->lookup($n, 'bEN')[1]['handle'], 'found without minding the capital letters');
+$n->now++;
+list($s, $o) = $ben->presence($n, array('username' => 'Ben'));
+same(array(array('from' => $ann->handle, 'username' => 'Ann', 'name' => 'Ann A.', 'blob' => $blob2)), $o['invites'], 'the receiver gets the last one');
+$n->now++;
+same(false, isset($ann->presence($n, array('username' => 'Ann'))[1]['invites']), 'and nobody else does');
+$ts = $n->now * 1000;
+$done = array('req' => $ben->handle, 'who' => $ann->handle, 'ts' => $ts, 'sig' => $ann->sign(implode("\n", array('SCPT-LINK-INVITE-DONE-1', $ben->handle, $ts, $ann->handle))));
+same(403, $n->call('POST', '/v1/invite/done', $done)[0], 'only the receiver removes it');
+$done['sig'] = $ben->sign(implode("\n", array('SCPT-LINK-INVITE-DONE-1', $ben->handle, $ts, $ann->handle)));
+same(200, $n->call('POST', '/v1/invite/done', $done)[0], 'removed');
+$n->now++;
+same(false, isset($ben->presence($n, array('username' => 'Ben'))[1]['invites']), 'it does not come again');
+$n->now += 120;
+for ($i = 0; $i < 5; $i++) {
+	$send($ann, $ben, $blob1);
+}
+same(429, $send($ann, $ben, $blob1)[0], 'invites are limited');
+$n->now += 3601;
+$n->store->cleanup($n->now);
+$rows = $n->db->all('SELECT COUNT(*) AS c FROM ' . $n->prefix . 'invites');
+same(0, (int) $rows[0]['c'], 'expired invites are deleted');
 
 echo "\n{$GLOBALS['passed']} passed, {$GLOBALS['failed']} failed\n";
 exit($GLOBALS['failed'] === 0 ? 0 : 1);

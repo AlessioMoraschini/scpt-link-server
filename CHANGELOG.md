@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+- Invites by user name: an invite is encrypted by the app for the person who has that name and waits here (a day at most) until their app picks
+  it up. The server cannot read it. Both need a user name; 5 a minute for each sender, 20 waiting for each receiver.
+- User names keep their capital letters; "Mario" and "mario" are still the same name, so nobody can take a lookalike.
+
 ## 0.1.2
 - Connection diary: turned on from the dashboard for 24 hours, 7 days or without an end, it says how each meeting between two apps went and which calls were
   refused and why (missing or wrong access code, wrong clock, user name taken, contact that has not turned the server on, errors of the server).
